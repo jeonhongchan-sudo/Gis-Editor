@@ -89,25 +89,26 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   const [mobileExpanded, setMobileExpanded] = useState(false);
 
   const btnClass = (active: boolean, activeVariant: 'sky' | 'amber' | 'rose' | 'emerald' = 'sky') => {
+    const responsiveSize = '[@media(max-height:540px)]:p-2';
     if (!active) {
-      return 'text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white';
+      return `${responsiveSize} text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white`;
     }
     switch (activeVariant) {
       case 'amber':
-        return 'bg-amber-500 text-slate-950 font-bold shadow-lg shadow-amber-500/30';
+        return `${responsiveSize} bg-amber-500 text-slate-950 font-bold shadow-lg shadow-amber-500/30`;
       case 'rose':
-        return 'bg-rose-500 text-white shadow-lg shadow-rose-500/30';
+        return `${responsiveSize} bg-rose-500 text-white shadow-lg shadow-rose-500/30`;
       case 'emerald':
-        return 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30';
+        return `${responsiveSize} bg-emerald-600 text-white shadow-md shadow-emerald-600/30`;
       default:
-        return 'bg-sky-500 text-white shadow-lg shadow-sky-500/30';
+        return `${responsiveSize} bg-sky-500 text-white shadow-lg shadow-sky-500/30`;
     }
   };
 
   return (
     <>
-      {/* 1. Desktop & Tablet Floating Dock (Left Side, 2-Column Compact Grid) */}
-      <div className="hidden sm:grid grid-cols-2 gap-1 absolute left-3 top-20 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 p-1.5 rounded-2xl shadow-2xl max-h-[calc(100vh-110px)] overflow-y-auto">
+      {/* 1. Desktop, Tablet & Landscape Phone Floating Dock (Left Vertical Center) */}
+      <div className="hidden sm:grid grid-cols-2 [@media(max-height:540px)]:grid-cols-3 gap-1 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 p-1.5 rounded-2xl shadow-2xl max-h-[calc(100%-16px)] overflow-y-auto">
         {/* Pointer / Select */}
         <button
           onClick={() => setTool('select')}
@@ -147,7 +148,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <Magnet className="w-4 h-4" />
         </button>
 
-        <div className="col-span-2 h-px bg-slate-200 dark:bg-slate-700/60 my-0.5" />
+        <div className="col-span-2 [@media(max-height:540px)]:hidden h-px bg-slate-200 dark:bg-slate-700/60 my-0.5" />
 
         {/* Polyline */}
         <button
@@ -228,7 +229,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <button
           onClick={onOpenManualPoint}
           title="좌표 직접 입력하여 측점 생성"
-          className="p-2.5 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 hover:text-sky-700 dark:hover:text-sky-300 border border-transparent hover:border-sky-200 dark:hover:border-sky-500/30 transition flex items-center justify-center"
+          className="p-2.5 [@media(max-height:540px)]:p-2 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 hover:text-sky-700 dark:hover:text-sky-300 border border-transparent hover:border-sky-200 dark:hover:border-sky-500/30 transition flex items-center justify-center"
         >
           <div className="relative">
             <MapPin className="w-4 h-4" />
@@ -247,7 +248,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <Ruler className="w-4 h-4" />
         </button>
 
-        <div className="col-span-2 h-px bg-slate-200 dark:bg-slate-700/60 my-0.5" />
+        <div className="col-span-2 [@media(max-height:540px)]:hidden h-px bg-slate-200 dark:bg-slate-700/60 my-0.5" />
 
         {/* CAD Break */}
         <button
@@ -307,7 +308,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <button
           onClick={onZoomExtents}
           title="전체 화면 맞춤"
-          className="p-2.5 rounded-xl text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition flex items-center justify-center"
+          className="p-2.5 [@media(max-height:540px)]:p-2 rounded-xl text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition flex items-center justify-center"
         >
           <Focus className="w-4 h-4" />
         </button>
