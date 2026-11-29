@@ -673,7 +673,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                 <>
                   <div className="flex flex-col sm:flex-row gap-4">
                     {/* Left: Entity Info & Apply Template */}
-                    <div className="flex-1 space-y-3">
+                    <div className="flex-1 min-w-0 space-y-3">
                       <div className="p-3 bg-slate-50 dark:bg-slate-950/40 border border-slate-100 dark:border-slate-800 rounded-xl flex items-center gap-3">
                         {getIcon(firstEntity!.type)}
                         <div className="flex-1 min-w-0">
@@ -689,34 +689,34 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                               <span>{targetEntities.length}개 객체 일괄 수정</span>
                             )}
                           </div>
-                          {targetEntities.length === 1 && <div className="text-[10px] text-slate-500 mt-0.5">{firstEntity?.info}</div>}
+                          {targetEntities.length === 1 && <div className="text-[10px] text-slate-500 mt-0.5 truncate">{firstEntity?.info}</div>}
                         </div>
                         {targetEntities.length === 1 && onFocusEntity && (
-                          <button type="button" onClick={() => onFocusEntity(firstEntity!.points)} className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 text-slate-500 shadow-sm"><Crosshair className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => onFocusEntity(firstEntity!.points)} className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 text-slate-500 shadow-sm shrink-0"><Crosshair className="w-3.5 h-3.5" /></button>
                         )}
                       </div>
 
                       {/* Point Marker & CAD Text Height Controls */}
                       {hasPointTarget && (
-                        <div className="p-3 bg-sky-50/60 dark:bg-sky-950/20 border border-sky-200/80 dark:border-sky-800/60 rounded-xl space-y-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
-                              <MapPin className="w-3.5 h-3.5" />
-                              <span>측점 마커 &amp; CAD 문자 설정</span>
+                        <div className="p-3 bg-sky-50/60 dark:bg-sky-950/20 border border-sky-200/80 dark:border-sky-800/60 rounded-xl space-y-3 overflow-hidden">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 min-w-0">
+                              <MapPin className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">측점 마커 &amp; CAD 문자 설정</span>
                             </span>
-                            <span className="text-[10px] text-slate-500">
+                            <span className="text-[10px] text-slate-500 shrink-0">
                               레이어: {firstEntity?.layerName}
                             </span>
                           </div>
 
                           <div className="space-y-1.5">
-                            <label className="text-[10px] font-bold text-slate-500 uppercase">마커 종류 (marker-symbol)</label>
+                            <label className="text-[10px] font-bold text-slate-500 uppercase block">마커 종류 (marker-symbol)</label>
                             <div className="grid grid-cols-4 gap-1.5">
                               {targetEntities.length > 1 && (
                                 <button
                                   type="button"
                                   onClick={() => setMarkerSymbol('')}
-                                  className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition ${
+                                  className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition whitespace-nowrap truncate ${
                                     markerSymbol === ''
                                       ? 'bg-sky-600 text-white border-sky-600'
                                       : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-400'
@@ -730,7 +730,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                                   key={opt.value}
                                   type="button"
                                   onClick={() => setMarkerSymbol(opt.value)}
-                                  className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition ${
+                                  className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition whitespace-nowrap truncate ${
                                     markerSymbol === opt.value
                                       ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
                                       : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-400'
@@ -742,15 +742,15 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-3">
                             <div className="space-y-1.5">
-                              <label className="text-[10px] font-bold text-slate-500 uppercase">마커 크기 (marker-size)</label>
-                              <div className="flex gap-1">
+                              <label className="text-[10px] font-bold text-slate-500 uppercase block">마커 크기 (marker-size)</label>
+                              <div className="flex flex-wrap gap-1.5">
                                 {targetEntities.length > 1 && (
                                   <button
                                     type="button"
                                     onClick={() => setMarkerSize('')}
-                                    className={`flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border transition ${
+                                    className={`flex-1 min-w-[56px] py-1.5 px-2 rounded-lg text-[10px] font-bold border transition whitespace-nowrap ${
                                       markerSize === ''
                                         ? 'bg-sky-600 text-white border-sky-600'
                                         : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-400'
@@ -764,7 +764,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                                     key={opt.value}
                                     type="button"
                                     onClick={() => setMarkerSize(opt.value)}
-                                    className={`flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border transition ${
+                                    className={`flex-1 min-w-[68px] py-1.5 px-2 rounded-lg text-[10px] font-bold border transition whitespace-nowrap ${
                                       markerSize === opt.value
                                         ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
                                         : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-400'
@@ -777,7 +777,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                             </div>
 
                             <div className="space-y-1.5">
-                              <label className="text-[10px] font-bold text-slate-500 uppercase">CAD 문자 높이 (TEXTHEIGHT)</label>
+                              <label className="text-[10px] font-bold text-slate-500 uppercase block">CAD 문자 높이 (TEXTHEIGHT)</label>
                               <input
                                 type="number"
                                 step="any"
@@ -822,7 +822,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                     </div>
 
                     {/* Right: Attribute Fields List */}
-                    <div className="flex-[1.5] space-y-3">
+                    <div className="flex-[1.4] min-w-0 space-y-3">
                       <div className="flex items-center justify-between">
                         <h3 className="text-xs font-bold flex items-center gap-1.5">
                           <Tag className="w-3.5 h-3.5 text-sky-500" />
@@ -841,16 +841,16 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                               placeholder="속성명"
                               value={cf.key}
                               onChange={e => handleUpdateCustomField(idx, 'key', e.target.value)}
-                              className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-sky-500"
+                              className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-sky-500"
                             />
                             <input
                               type="text"
                               placeholder="속성값"
                               value={cf.value}
                               onChange={e => handleUpdateCustomField(idx, 'value', e.target.value)}
-                              className="flex-[2] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-sky-500"
+                              className="flex-[2] min-w-0 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-sky-500"
                             />
-                            <button type="button" onClick={() => handleRemoveCustomField(idx)} className="p-1.5 text-slate-300 hover:text-red-500 transition">
+                            <button type="button" onClick={() => handleRemoveCustomField(idx)} className="p-1.5 text-slate-300 hover:text-red-500 transition shrink-0">
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>

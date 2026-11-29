@@ -57,8 +57,14 @@ import {
   findClosestOffsetTarget,
   moveEntitiesByDelta
 } from '../utils/cadOperations';
+import {
+  DEFAULT_LABEL_FONT,
+  LabelFontConfig,
+  getFontFamilyCss,
+  isLightMapBackdrop
+} from '../utils/labelFont';
 
-const CANVAS_SANS_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", Roboto, sans-serif';
+const CANVAS_SANS_FONT = getFontFamilyCss('default');
 const CANVAS_MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
 interface CADCanvasProps {
@@ -111,6 +117,8 @@ interface CADCanvasProps {
   zoomExtentsTrigger?: number | { timestamp: number; targetPoints?: Point2D[] } | null;
   mapConfig: VWorldOverlayConfig;
   onChangeMapConfig: React.Dispatch<React.SetStateAction<VWorldOverlayConfig>>;
+  labelFont?: LabelFontConfig;
+  onOpenFontPanel?: () => void;
 }
 
 export const CADCanvas: React.FC<CADCanvasProps> = ({
@@ -150,7 +158,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   setActivePoints,
   zoomExtentsTrigger,
   mapConfig,
-  onChangeMapConfig
+  onChangeMapConfig,
+  labelFont = DEFAULT_LABEL_FONT,
+  onOpenFontPanel
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -173,6 +183,25 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   const gpsWatchIdRef = useRef<number | null>(null);
   const gpsFollowRef = useRef(false);
   gpsFollowRef.current = gpsFollow;
+
+  const [fontsLoadedTick, setFontsLoadedTick] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const fontSet = typeof document !== 'undefined' ? (document as any).fonts : null;
+    if (fontSet?.ready) {
+      fontSet.ready.then(() => {
+        if (active) setFontsLoadedTick(t => t + 1);
+      }).catch(() => {});
+    }
+    const handleLoaded = () => {
+      if (active) setFontsLoadedTick(t => t + 1);
+    };
+    fontSet?.addEventListener?.('loadingdone', handleLoaded);
+    return () => {
+      active = false;
+      fontSet?.removeEventListener?.('loadingdone', handleLoaded);
+    };
+  }, [labelFont.family]);
 
   // Viewport state: CAD world coordinate at canvas center
   const [view, setView] = useState<{ panX: number; panY: number; zoom: number }>({
@@ -1786,6 +1815,14 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
 
     // 1.5 VWorld WMTS Background Map Overlay (EPSG:3857 -> Korean TM Affine)
     const mapActive = mapConfig.layer !== 'off';
+    const isLightBackdrop = isLightMapBackdrop(mapConfig.layer, theme);
+    const activeFontCss = getFontFamilyCss(labelFont.family);
+    const labelWeight =
+      labelFont.styleMode === 'bold-halo'
+        ? '600'
+        : labelFont.styleMode === 'layer'
+          ? '500'
+          : '400';
     if (mapActive) {
       if (!offscreenMapCanvasRef.current) {
         offscreenMapCanvasRef.current = document.createElement('canvas');
@@ -1870,16 +1907,18 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         }
         area = Math.abs(area) / 2.0;
 
-        ctx.font = `600 9.5px ${CANVAS_SANS_FONT}`;
+        ctx.font = `${labelWeight} 10px ${activeFontCss}`;
         ctx.textAlign = 'center';
         const areaText = `${area.toFixed(3)}㎡ (${(area / 3.305785).toFixed(3)}평)`;
-        if (mapActive) {
+        if (mapActive || labelFont.styleMode === 'bold-halo') {
           ctx.lineJoin = 'round';
-          ctx.lineWidth = 2.5;
-          ctx.strokeStyle = theme === 'dark' ? '#090d16' : '#ffffff';
+          ctx.lineWidth = labelFont.styleMode === 'bold-halo' ? 2.5 : 1.6;
+          ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.9)' : 'rgba(9, 13, 22, 0.8)';
           ctx.strokeText(areaText, screenC.x, screenC.y);
         }
-        ctx.fillStyle = isSelected ? '#fbbf24' : (theme === 'dark' ? '#ffffff' : '#0f172a');
+        ctx.fillStyle = isSelected
+          ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+          : (isLightBackdrop ? '#0f172a' : '#f8fafc');
         ctx.fillText(areaText, screenC.x, screenC.y);
       }
     });
@@ -1932,12 +1971,18 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           const lineStepPx = pxHeight * 1.25;
 
           ctx.save();
-          ctx.font = `600 ${pxHeight}px ${CANVAS_SANS_FONT}`;
+          ctx.font = `${labelWeight} ${pxHeight}px ${activeFontCss}`;
           ctx.textAlign = 'center';
           ctx.lineJoin = 'round';
-          ctx.strokeStyle = theme === 'dark' ? '#090d16' : '#ffffff';
-          ctx.lineWidth = Math.max(1.5, Math.min(3.5, pxHeight * 0.18));
-          ctx.fillStyle = isSelected ? '#fbbf24' : (pl.color || layer?.color || (theme === 'dark' ? '#f8fafc' : '#0f172a'));
+          ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.9)' : 'rgba(9, 13, 22, 0.85)';
+          ctx.lineWidth = labelFont.styleMode === 'bold-halo'
+            ? Math.max(1.5, Math.min(3.5, pxHeight * 0.18))
+            : Math.max(1.2, Math.min(2.2, pxHeight * 0.12));
+          ctx.fillStyle = isSelected
+            ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+            : labelFont.styleMode === 'simple'
+              ? (isLightBackdrop ? '#1e293b' : '#f1f5f9')
+              : (pl.color || layer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'));
 
           if (isLeaderStyle && pl.points.length >= 2) {
             const pA = pl.points[pl.points.length - 2];
@@ -1947,7 +1992,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
             const bottomGap = Math.max(2, pxHeight * 0.25);
             for (let li = 0; li < linesText.length; li++) {
               const rowY = shelfMidScreen.y - bottomGap - (linesText.length - 1 - li) * lineStepPx;
-              ctx.strokeText(linesText[li], shelfMidScreen.x, rowY);
+              if (mapActive || labelFont.styleMode !== 'simple') {
+                ctx.strokeText(linesText[li], shelfMidScreen.x, rowY);
+              }
               ctx.fillText(linesText[li], shelfMidScreen.x, rowY);
             }
           } else {
@@ -1956,7 +2003,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
             const startY = centerScreen.y - ((linesText.length - 1) * lineStepPx) / 2;
             for (let li = 0; li < linesText.length; li++) {
               const rowY = startY + li * lineStepPx;
-              ctx.strokeText(linesText[li], centerScreen.x, rowY);
+              if (mapActive || labelFont.styleMode !== 'simple') {
+                ctx.strokeText(linesText[li], centerScreen.x, rowY);
+              }
               ctx.fillText(linesText[li], centerScreen.x, rowY);
             }
           }
@@ -2194,10 +2243,19 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         const textHeightVal = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 1;
         const r = getPointRadius(pt);
 
-        // Reflect TEXTHEIGHT compactly on screen (9.5px baseline at default 1.0) and scale further when zoomed in
-        const screenFallbackPx = Math.min(24, Math.max(8, 9.5 * textHeightVal));
-        const fontPx = Math.round(Math.min(48, Math.max(screenFallbackPx, textHeightVal * view.zoom)));
-        const fontSpec = `500 ${fontPx}px ${CANVAS_SANS_FONT}`;
+        // Use clean fixed screen size (default 11px simple map label) unless scaleWithZoom is enabled
+        const fontPx = labelFont.scaleWithZoom
+          ? Math.round(
+              Math.min(
+                48,
+                Math.max(
+                  Math.min(24, Math.max(8, labelFont.sizePx * textHeightVal)),
+                  textHeightVal * view.zoom
+                )
+              )
+            )
+          : labelFont.sizePx;
+        const fontSpec = `${labelWeight} ${fontPx}px ${activeFontCss}`;
         ctx.font = fontSpec;
 
         const tw = ctx.measureText(labelText).width;
@@ -2259,11 +2317,31 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           ctx.font = fontSpec;
           ctx.textAlign = 'left';
           ctx.lineJoin = 'round';
-          ctx.strokeStyle = theme === 'dark' ? '#090d16' : '#ffffff';
-          ctx.lineWidth = Math.max(1.5, Math.min(3.5, fontPx * 0.18));
-          ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
-
-          ctx.fillStyle = isSelected ? '#fbbf24' : (pt.color || layerRef?.color || (theme === 'dark' ? '#e2e8f0' : '#334155'));
+          if (labelFont.styleMode === 'bold-halo') {
+            ctx.strokeStyle = isLightBackdrop ? '#ffffff' : '#090d16';
+            ctx.lineWidth = Math.max(2, Math.min(3.5, fontPx * 0.18));
+            ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
+            ctx.fillStyle = isSelected
+              ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+              : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
+          } else if (labelFont.styleMode === 'layer') {
+            ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.92)' : 'rgba(9, 13, 22, 0.85)';
+            ctx.lineWidth = 1.8;
+            ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
+            ctx.fillStyle = isSelected
+              ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+              : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
+          } else {
+            // Simple clean mode (121510 reference look): lightweight regular text + whisper-thin readability halo on maps
+            if (mapActive) {
+              ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.85)' : 'rgba(9, 13, 22, 0.72)';
+              ctx.lineWidth = 1.5;
+              ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
+            }
+            ctx.fillStyle = isSelected
+              ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+              : (isLightBackdrop ? '#1e293b' : '#f1f5f9');
+          }
           ctx.fillText(labelText, chosenCandidate.tx, chosenCandidate.ty);
           ctx.restore();
         }
@@ -2293,16 +2371,22 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       if (txt.rotation) {
         ctx.rotate((-txt.rotation * Math.PI) / 180);
       }
-      ctx.font = `${renderPxHeight}px ${CANVAS_SANS_FONT}`;
+      ctx.font = `${labelWeight} ${renderPxHeight}px ${activeFontCss}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
-      if (mapActive) {
+      if (mapActive || labelFont.styleMode === 'bold-halo') {
         ctx.lineJoin = 'round';
-        ctx.lineWidth = Math.max(1.5, Math.min(3.5, renderPxHeight * 0.18));
-        ctx.strokeStyle = theme === 'dark' ? '#090d16' : '#ffffff';
+        ctx.lineWidth = labelFont.styleMode === 'bold-halo'
+          ? Math.max(1.5, Math.min(3.5, renderPxHeight * 0.18))
+          : 1.5;
+        ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.88)' : 'rgba(9, 13, 22, 0.78)';
         ctx.strokeText(txt.text, 4, 0);
       }
-      ctx.fillStyle = isSelected ? '#fbbf24' : (txt.color || tLayer?.color || (theme === 'dark' ? '#ffffff' : '#1e293b'));
+      ctx.fillStyle = isSelected
+        ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+        : labelFont.styleMode === 'simple'
+          ? (isLightBackdrop ? '#1e293b' : '#f1f5f9')
+          : (txt.color || tLayer?.color || (isLightBackdrop ? '#1e293b' : '#ffffff'));
       ctx.fillText(txt.text, 4, 0);
 
       if (isSelected) {
@@ -2470,7 +2554,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         const pA = draftPl.points[1];
         const pB = draftPl.points[2];
         const midS = getScreen({ x: (pA.x + pB.x) / 2, y: (pA.y + pB.y) / 2 });
-        ctx.font = `600 ${pxH}px ${CANVAS_SANS_FONT}`;
+        ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
         ctx.fillStyle = '#38bdf8';
@@ -2856,7 +2940,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           const shelfMidS = getScreen({ x: (pA.x + pB.x) / 2, y: (pA.y + pB.y) / 2 });
           const linesText = textStr.split(/\r?\n/);
           const lineStepPx = pxH * 1.25;
-          ctx.font = `600 ${pxH}px ${CANVAS_SANS_FONT}`;
+          ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
           ctx.fillStyle = (leaderSpec?.text || '').trim() ? '#38bdf8' : 'rgba(56, 189, 248, 0.75)';
@@ -3257,7 +3341,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     }
 
     // 11. Scale Bar
-    drawScaleBar(ctx, height, view.zoom, theme, mapActive);
+    drawScaleBar(ctx, height, view.zoom, theme, mapActive, isLightBackdrop);
 
     ctx.restore();
   }, [
@@ -3292,6 +3376,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     activeLayerId,
     theme,
     mapConfig,
+    labelFont,
+    fontsLoadedTick,
     tileRenderTick,
     isMapInteracting,
     scheduleTileRedraw,
@@ -3413,6 +3499,19 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
                       ))}
                   </select>
                 </div>
+
+                {onOpenFontPanel && (
+                  <button
+                    onClick={() => {
+                      setMapMenuOpen(false);
+                      onOpenFontPanel();
+                    }}
+                    className="w-full py-1.5 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/60 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between transition"
+                  >
+                    <span>라벨 폰트 · 글자 크기 변경</span>
+                    <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">{labelFont.sizePx}px ›</span>
+                  </button>
+                )}
 
                 {mapTileError && (
                   <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-700/70 text-[10px] text-amber-800 dark:text-amber-300 leading-relaxed">
@@ -3622,7 +3721,8 @@ function drawScaleBar(
   height: number,
   zoom: number,
   theme: 'light' | 'dark' = 'dark',
-  mapActive: boolean = false
+  mapActive: boolean = false,
+  isLightBackdrop: boolean = theme === 'light'
 ) {
   const targetPixels = 100;
   const metersRaw = targetPixels / zoom;
@@ -3638,8 +3738,8 @@ function drawScaleBar(
   const startY = mapActive ? height - 30 : height - 20;
 
   if (mapActive) {
-    ctx.strokeStyle = theme === 'dark' ? 'rgba(9, 13, 22, 0.85)' : 'rgba(255, 255, 255, 0.9)';
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.9)' : 'rgba(9, 13, 22, 0.85)';
+    ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(startX, startY);
     ctx.lineTo(startX + barPixels, startY);
@@ -3650,8 +3750,8 @@ function drawScaleBar(
     ctx.stroke();
   }
 
-  ctx.strokeStyle = theme === 'dark' ? '#f8fafc' : '#0f172a';
-  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = isLightBackdrop ? '#0f172a' : '#f8fafc';
+  ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(startX, startY);
   ctx.lineTo(startX + barPixels, startY);
@@ -3661,17 +3761,17 @@ function drawScaleBar(
   ctx.lineTo(startX + barPixels, startY + 4);
   ctx.stroke();
 
-  ctx.font = `600 9.5px ${CANVAS_MONO_FONT}`;
+  ctx.font = `500 9.5px ${CANVAS_MONO_FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
   const label = barMeters >= 1000 ? `${(barMeters / 1000).toFixed(3)} km` : `${barMeters.toFixed(3)} m`;
   if (mapActive) {
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = theme === 'dark' ? '#090d16' : '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.9)' : 'rgba(9, 13, 22, 0.85)';
     ctx.strokeText(label, startX + barPixels / 2, startY - 6);
   }
-  ctx.fillStyle = theme === 'dark' ? '#f8fafc' : '#0f172a';
+  ctx.fillStyle = isLightBackdrop ? '#0f172a' : '#f8fafc';
   ctx.fillText(label, startX + barPixels / 2, startY - 6);
 }
 

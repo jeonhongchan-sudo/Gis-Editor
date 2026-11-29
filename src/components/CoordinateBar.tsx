@@ -17,10 +17,19 @@ import {
   MapPin,
   Database,
   ArrowDown,
-  RefreshCw
+  RefreshCw,
+  Type,
+  RotateCcw
 } from 'lucide-react';
 import { Point2D, SnapPoint } from '../types/cad';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  DEFAULT_LABEL_FONT,
+  LABEL_FONT_PRESETS,
+  LabelFontConfig,
+  LabelFontStyleMode,
+  getFontFamilyCss
+} from '../utils/labelFont';
 
 interface CoordinateBarProps {
   cursorWorld: Point2D | null;
@@ -42,6 +51,10 @@ interface CoordinateBarProps {
   onRefreshApp?: () => Promise<void>;
   theme: 'light' | 'dark';
   setTheme: (t: 'light' | 'dark') => void;
+  labelFont: LabelFontConfig;
+  onChangeLabelFont: (next: LabelFontConfig) => void;
+  fontPanelOpen: boolean;
+  setFontPanelOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 export const CoordinateBar: React.FC<CoordinateBarProps> = ({
@@ -58,7 +71,11 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
   onOpenManualPoint,
   onRefreshApp,
   theme,
-  setTheme
+  setTheme,
+  labelFont,
+  onChangeLabelFont,
+  fontPanelOpen,
+  setFontPanelOpen
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
@@ -216,6 +233,180 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
+
+          {/* Label Font Settings Button & Popover */}
+          <div className="relative">
+            <button
+              onClick={() => setFontPanelOpen(prev => !prev)}
+              title="지도·도면 라벨 폰트 설정"
+              className={`flex items-center gap-1 px-2 py-2 sm:py-1.5 rounded-xl border text-xs font-medium transition ${
+                fontPanelOpen
+                  ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              <Type className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">폰트</span>
+            </button>
+
+            {fontPanelOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setFontPanelOpen(false)} />
+                <div className="fixed sm:absolute right-2 sm:right-0 top-14 sm:top-full sm:mt-2 w-72 max-w-[calc(100vw-16px)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl p-3.5 z-50 space-y-3 animate-in fade-in slide-in-from-top-2 duration-150">
+                  <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <div className="flex items-center gap-1.5">
+                      <Type className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">라벨 폰트 설정</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => onChangeLabelFont(DEFAULT_LABEL_FONT)}
+                        title="기본 심플 설정으로 초기화"
+                        className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>초기화</span>
+                      </button>
+                      <button
+                        onClick={() => setFontPanelOpen(false)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Font Family Presets */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">서체</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {LABEL_FONT_PRESETS.map(preset => {
+                        const active = labelFont.family === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            onClick={() => onChangeLabelFont({ ...labelFont, family: preset.id })}
+                            style={{ fontFamily: preset.css }}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] border text-left transition flex items-center justify-between ${
+                              active
+                                ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
+                                : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-sky-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="truncate">{preset.label}</span>
+                            <span className={`text-[9px] font-mono ${active ? 'text-sky-100' : 'text-slate-400'}`}>Aa</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Style Mode */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">표현 스타일</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'simple', label: '심플(기본)' },
+                          { id: 'layer', label: '레이어색' },
+                          { id: 'bold-halo', label: '굵게 강조' }
+                        ] as { id: LabelFontStyleMode; label: string }[]
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          onClick={() => onChangeLabelFont({ ...labelFont, styleMode: opt.id })}
+                          className={`px-2 py-1.5 rounded-lg text-[10px] font-semibold border transition ${
+                            labelFont.styleMode === opt.id
+                              ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
+                              : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Size & Zoom Scaling */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-600 dark:text-slate-300">글자 크기</span>
+                      <span className="font-mono font-bold text-sky-600 dark:text-sky-400">{labelFont.sizePx}px</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => onChangeLabelFont({ ...labelFont, sizePx: Math.max(9, labelFont.sizePx - 1) })}
+                        className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="range"
+                        min={9}
+                        max={20}
+                        step={1}
+                        value={labelFont.sizePx}
+                        onChange={e => onChangeLabelFont({ ...labelFont, sizePx: Number(e.target.value) })}
+                        className="flex-1 accent-sky-500 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg"
+                      />
+                      <button
+                        onClick={() => onChangeLabelFont({ ...labelFont, sizePx: Math.min(20, labelFont.sizePx + 1) })}
+                        className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center"
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    <label className="flex items-center justify-between pt-1 cursor-pointer select-none">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-300">확대/축소 시 글자 크기 비례</span>
+                      <input
+                        type="checkbox"
+                        checked={labelFont.scaleWithZoom}
+                        onChange={e => onChangeLabelFont({ ...labelFont, scaleWithZoom: e.target.checked })}
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Live Preview Swatch */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden grid grid-cols-2 text-center">
+                    <div className="px-2 py-2 bg-[#f4efd8] flex items-center justify-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-600 border border-white shrink-0" />
+                      <span
+                        style={{
+                          fontFamily: getFontFamilyCss(labelFont.family),
+                          fontSize: `${Math.min(16, labelFont.sizePx)}px`,
+                          fontWeight: labelFont.styleMode === 'bold-halo' ? 600 : labelFont.styleMode === 'layer' ? 500 : 400,
+                          color: labelFont.styleMode === 'simple' ? '#1e293b' : '#0284c7',
+                          textShadow: labelFont.styleMode === 'bold-halo'
+                            ? '0 0 2px #fff, 0 0 2px #fff'
+                            : '0 0 1.5px rgba(255,255,255,0.85)'
+                        }}
+                      >
+                        261112-05
+                      </span>
+                    </div>
+                    <div className="px-2 py-2 bg-[#0f172a] flex items-center justify-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 border border-slate-900 shrink-0" />
+                      <span
+                        style={{
+                          fontFamily: getFontFamilyCss(labelFont.family),
+                          fontSize: `${Math.min(16, labelFont.sizePx)}px`,
+                          fontWeight: labelFont.styleMode === 'bold-halo' ? 600 : labelFont.styleMode === 'layer' ? 500 : 400,
+                          color: labelFont.styleMode === 'simple' ? '#f1f5f9' : '#38bdf8',
+                          textShadow: labelFont.styleMode === 'bold-halo'
+                            ? '0 0 2px #090d16, 0 0 2px #090d16'
+                            : '0 0 1.5px rgba(9,13,22,0.75)'
+                        }}
+                      >
+                        261112-05
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
 
           {/* PWA Install Button */}
           <PWAInstallButton />

@@ -9,6 +9,7 @@ import { distance2D } from './utils/geometry';
 import { CADGeometryMutation, OffsetTargetHit, createCirclePolyline, createEllipseByDimensions, createLeaderPolyline, createRectangleByDimensions, joinLinearEntities, moveEntitiesByDelta } from './utils/cadOperations';
 import { forceRefreshAppFromServer } from './utils/pwaRefresh';
 import { VWorldMapLayer, VWorldOverlayConfig } from './utils/vworldTiles';
+import { LabelFontConfig, loadLabelFontConfig, saveLabelFontConfig } from './utils/labelFont';
 import { COORDINATE_SYSTEMS } from './utils/projections';
 import { 
   CADLayer, 
@@ -77,6 +78,12 @@ export default function App() {
     localStorage.setItem('vworld_map_opacity', String(mapConfig.opacity));
     localStorage.setItem('vworld_source_crs', mapConfig.sourceCrs);
   }, [mapConfig]);
+
+  const [labelFont, setLabelFont] = useState<LabelFontConfig>(() => loadLabelFontConfig());
+  const [fontPanelOpen, setFontPanelOpen] = useState<boolean>(false);
+  useEffect(() => {
+    saveLabelFontConfig(labelFont);
+  }, [labelFont]);
 
   // On Mount: Load last project if exists
   useEffect(() => {
@@ -1186,6 +1193,10 @@ export default function App() {
       <CoordinateBar
         theme={theme}
         setTheme={setTheme}
+        labelFont={labelFont}
+        onChangeLabelFont={setLabelFont}
+        fontPanelOpen={fontPanelOpen}
+        setFontPanelOpen={setFontPanelOpen}
         cursorWorld={cursorWorld}
         activeSnap={activeSnap}
         pointsCount={points.length}
@@ -1235,6 +1246,8 @@ export default function App() {
           zoomExtentsTrigger={zoomExtentsTrigger}
           mapConfig={mapConfig}
           onChangeMapConfig={setMapConfig}
+          labelFont={labelFont}
+          onOpenFontPanel={() => setFontPanelOpen(true)}
         />
 
         {/* CAD Toast Feedback */}
