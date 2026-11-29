@@ -1193,10 +1193,6 @@ export default function App() {
       <CoordinateBar
         theme={theme}
         setTheme={setTheme}
-        labelFont={labelFont}
-        onChangeLabelFont={setLabelFont}
-        fontPanelOpen={fontPanelOpen}
-        setFontPanelOpen={setFontPanelOpen}
         cursorWorld={cursorWorld}
         activeSnap={activeSnap}
         pointsCount={points.length}
@@ -1205,9 +1201,7 @@ export default function App() {
         onOpenExport={() => setShowExportModal(true)}
         onOpenTable={() => setShowTableModal(true)}
         onOpenAttributeEditor={() => { setAttributeTargetIds(undefined); setShowAttributeModal(true); }}
-        onToggleLayerPanel={() => setShowLayerPanel(prev => !prev)}
         onOpenHelp={() => setShowHelpModal(true)}
-        onOpenManualPoint={() => setShowManualPointModal(true)}
         onRefreshApp={handleRefreshApp}
       />
 
@@ -1247,7 +1241,10 @@ export default function App() {
           mapConfig={mapConfig}
           onChangeMapConfig={setMapConfig}
           labelFont={labelFont}
-          onOpenFontPanel={() => setFontPanelOpen(true)}
+          onOpenFontPanel={() => {
+            setShowLayerPanel(false);
+            setFontPanelOpen(true);
+          }}
         />
 
         {/* CAD Toast Feedback */}
@@ -2078,13 +2075,20 @@ export default function App() {
           snapEnabled={snapEnabled} setSnapEnabled={setSnapEnabled}
           canUndo={historyIndex > 0} canRedo={historyIndex < history.length - 1}
           onUndo={handleUndo} onRedo={handleRedo}
-          onZoomExtents={() => setZoomExtentsTrigger({ timestamp: Date.now() })}
           activePointsCount={activePoints.length}
           onFinishDrawing={handleFinishDrawing}
           onCancelDrawing={() => setActivePoints([])}
-          multiSelectMode={multiSelectMode}
-          setMultiSelectMode={setMultiSelectMode}
           onOpenManualPoint={() => setShowManualPointModal(true)}
+          showLayerPanel={showLayerPanel}
+          onToggleLayerPanel={() => {
+            setFontPanelOpen(false);
+            setShowLayerPanel(prev => !prev);
+          }}
+          onCloseLayerPanel={() => setShowLayerPanel(false)}
+          labelFont={labelFont}
+          onChangeLabelFont={setLabelFont}
+          fontPanelOpen={fontPanelOpen}
+          setFontPanelOpen={setFontPanelOpen}
         />
 
         <div className="absolute left-4 bottom-18">

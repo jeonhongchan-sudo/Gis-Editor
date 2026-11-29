@@ -1845,9 +1845,6 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       mapSnapshotRef.current = null;
     }
 
-    // 2. Metric CAD Grid
-    drawCADGrid(ctx, width, height, view, theme, mapActive);
-
     const getScreen = (p: Point2D) => worldToScreen(p, width, height);
 
     // Viewport Culling Bounds
@@ -3340,9 +3337,6 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       drawSnapMarker(ctx, snapSp, activeSnap.type, activeSnap.label, theme);
     }
 
-    // 11. Scale Bar
-    drawScaleBar(ctx, height, view.zoom, theme, mapActive, isLightBackdrop);
-
     ctx.restore();
   }, [
     view,
@@ -3586,72 +3580,6 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   );
 };
 
-// Helper: Draw Adaptive CAD Grid
-function drawCADGrid(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  view: { panX: number; panY: number; zoom: number },
-  theme: 'light' | 'dark' = 'dark',
-  mapActive: boolean = false
-) {
-  const minPixelsBetweenLines = 60;
-  const rawSpacing = minPixelsBetweenLines / view.zoom;
-
-  const power = Math.pow(10, Math.floor(Math.log10(rawSpacing)));
-  let spacing = power;
-  if (rawSpacing / power > 5) spacing = power * 10;
-  else if (rawSpacing / power > 2) spacing = power * 5;
-  else if (rawSpacing / power > 1) spacing = power * 2;
-
-  const left = view.panX - (width / 2) / view.zoom;
-  const right = view.panX + (width / 2) / view.zoom;
-  const bottom = view.panY - (height / 2) / view.zoom;
-  const top = view.panY + (height / 2) / view.zoom;
-
-  const startX = Math.floor(left / spacing) * spacing;
-  const startY = Math.floor(bottom / spacing) * spacing;
-
-  ctx.strokeStyle = mapActive
-    ? (theme === 'dark' ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.05)')
-    : (theme === 'dark' ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.06)');
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-
-  for (let x = startX; x <= right; x += spacing) {
-    const sx = width / 2 + (x - view.panX) * view.zoom;
-    ctx.moveTo(sx, 0);
-    ctx.lineTo(sx, height);
-  }
-
-  for (let y = startY; y <= top; y += spacing) {
-    const sy = height / 2 - (y - view.panY) * view.zoom;
-    ctx.moveTo(0, sy);
-    ctx.lineTo(width, sy);
-  }
-  ctx.stroke();
-
-  ctx.font = `8.5px ${CANVAS_MONO_FONT}`;
-  ctx.fillStyle = mapActive
-    ? (theme === 'dark' ? 'rgba(226, 232, 240, 0.8)' : 'rgba(15, 23, 42, 0.75)')
-    : (theme === 'dark' ? 'rgba(148, 163, 184, 0.45)' : 'rgba(71, 85, 105, 0.5)');
-  ctx.textAlign = 'left';
-
-  for (let x = startX; x <= right; x += spacing * 2) {
-    const sx = width / 2 + (x - view.panX) * view.zoom;
-    if (sx > 40 && sx < width - 40) {
-      ctx.fillText(`${x.toFixed(3)}m`, sx + 4, height - 8);
-    }
-  }
-
-  for (let y = startY; y <= top; y += spacing * 2) {
-    const sy = height / 2 - (y - view.panY) * view.zoom;
-    if (sy > 40 && sy < height - 40) {
-      ctx.fillText(`${y.toFixed(3)}m`, 8, sy - 4);
-    }
-  }
-}
-
 // Helper: Draw Magnetic Snap Marker
 function drawSnapMarker(
   ctx: CanvasRenderingContext2D,
@@ -3713,65 +3641,5 @@ function drawSnapMarker(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillText(label, x + 15, y + 22);
-}
-
-// Helper: Draw Real-world Scale Bar
-function drawScaleBar(
-  ctx: CanvasRenderingContext2D,
-  height: number,
-  zoom: number,
-  theme: 'light' | 'dark' = 'dark',
-  mapActive: boolean = false,
-  isLightBackdrop: boolean = theme === 'light'
-) {
-  const targetPixels = 100;
-  const metersRaw = targetPixels / zoom;
-
-  const power = Math.pow(10, Math.floor(Math.log10(metersRaw)));
-  let barMeters = power;
-  if (metersRaw / power > 5) barMeters = power * 5;
-  else if (metersRaw / power > 2) barMeters = power * 2;
-  else if (metersRaw / power > 1) barMeters = power;
-
-  const barPixels = barMeters * zoom;
-  const startX = 20;
-  const startY = mapActive ? height - 30 : height - 20;
-
-  if (mapActive) {
-    ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.9)' : 'rgba(9, 13, 22, 0.85)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(startX, startY);
-    ctx.lineTo(startX + barPixels, startY);
-    ctx.moveTo(startX, startY - 4);
-    ctx.lineTo(startX, startY + 4);
-    ctx.moveTo(startX + barPixels, startY - 4);
-    ctx.lineTo(startX + barPixels, startY + 4);
-    ctx.stroke();
-  }
-
-  ctx.strokeStyle = isLightBackdrop ? '#0f172a' : '#f8fafc';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(startX, startY);
-  ctx.lineTo(startX + barPixels, startY);
-  ctx.moveTo(startX, startY - 4);
-  ctx.lineTo(startX, startY + 4);
-  ctx.moveTo(startX + barPixels, startY - 4);
-  ctx.lineTo(startX + barPixels, startY + 4);
-  ctx.stroke();
-
-  ctx.font = `500 9.5px ${CANVAS_MONO_FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'alphabetic';
-  const label = barMeters >= 1000 ? `${(barMeters / 1000).toFixed(3)} km` : `${barMeters.toFixed(3)} m`;
-  if (mapActive) {
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.9)' : 'rgba(9, 13, 22, 0.85)';
-    ctx.strokeText(label, startX + barPixels / 2, startY - 6);
-  }
-  ctx.fillStyle = isLightBackdrop ? '#0f172a' : '#f8fafc';
-  ctx.fillText(label, startX + barPixels / 2, startY - 6);
 }
 

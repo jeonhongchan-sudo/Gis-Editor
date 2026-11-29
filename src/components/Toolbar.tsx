@@ -4,32 +4,42 @@
  */
 
 import React, { useState } from 'react';
-import { 
-  MousePointer, 
-  Hand, 
-  Spline, 
-  Minus, 
+import {
+  MousePointer,
+  Hand,
+  Spline,
+  Minus,
   Square,
   Circle,
-  Pentagon, 
-  MapPin, 
-  Ruler, 
-  Magnet, 
-  RotateCcw, 
-  RotateCw, 
-  Focus, 
-  Check, 
+  Pentagon,
+  MapPin,
+  Ruler,
+  Magnet,
+  RotateCcw,
+  RotateCw,
+  Check,
   X,
+  ChevronRight,
   ChevronUp,
-  ChevronDown,
   CheckSquare,
   Unlink,
   Scissors,
   ArrowUpRight,
   Link2,
-  Move
+  Move,
+  Pencil,
+  Wrench,
+  Layers,
+  Type
 } from 'lucide-react';
 import { ToolMode } from '../types/cad';
+import {
+  DEFAULT_LABEL_FONT,
+  LABEL_FONT_PRESETS,
+  LabelFontConfig,
+  LabelFontStyleMode,
+  getFontFamilyCss
+} from '../utils/labelFont';
 
 const OffsetIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
@@ -51,6 +61,28 @@ const LeaderIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' })
   </svg>
 );
 
+const ManualPointIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <div className="relative inline-flex items-center justify-center">
+    <MapPin className={className} />
+    <span className="absolute -bottom-1 -right-1 bg-white dark:bg-slate-900 rounded-full p-[1px] border border-current">
+      <CheckSquare className="w-2 h-2" />
+    </span>
+  </div>
+);
+
+type CategoryKey = 'draw' | 'edit' | 'coord';
+type AccentVariant = 'sky' | 'amber' | 'rose' | 'emerald' | 'purple';
+
+interface SubToolDef {
+  id: string;
+  label: string;
+  title: string;
+  icon: React.ReactNode;
+  variant: AccentVariant;
+  isTool?: ToolMode;
+  onSelect: () => void;
+}
+
 interface ToolbarProps {
   tool: ToolMode;
   setTool: (tool: ToolMode) => void;
@@ -60,13 +92,17 @@ interface ToolbarProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  onZoomExtents: () => void;
   activePointsCount: number;
   onFinishDrawing: () => void;
   onCancelDrawing: () => void;
-  multiSelectMode?: boolean;
-  setMultiSelectMode?: (val: boolean | ((prev: boolean) => boolean)) => void;
   onOpenManualPoint: () => void;
+  showLayerPanel: boolean;
+  onToggleLayerPanel: () => void;
+  onCloseLayerPanel?: () => void;
+  labelFont: LabelFontConfig;
+  onChangeLabelFont: (next: LabelFontConfig) => void;
+  fontPanelOpen: boolean;
+  setFontPanelOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 export const Toolbar: React.FC<ToolbarProps> = ({
@@ -78,442 +114,696 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   canRedo,
   onUndo,
   onRedo,
-  onZoomExtents,
   activePointsCount,
   onFinishDrawing,
   onCancelDrawing,
-  multiSelectMode = false,
-  setMultiSelectMode,
-  onOpenManualPoint
+  onOpenManualPoint,
+  showLayerPanel,
+  onToggleLayerPanel,
+  onCloseLayerPanel,
+  labelFont,
+  onChangeLabelFont,
+  fontPanelOpen,
+  setFontPanelOpen
 }) => {
-  const [mobileExpanded, setMobileExpanded] = useState(false);
+  const [openMenu, setOpenMenu] = useState<CategoryKey | null>(null);
 
-  const btnClass = (active: boolean, activeVariant: 'sky' | 'amber' | 'rose' | 'emerald' = 'sky') => {
-    const responsiveSize = '[@media(max-height:540px)]:p-2';
+  const activeVariantClass = (active: boolean, variant: AccentVariant = 'sky') => {
     if (!active) {
-      return `${responsiveSize} text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white`;
+      return 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white';
     }
-    switch (activeVariant) {
+    switch (variant) {
       case 'amber':
-        return `${responsiveSize} bg-amber-500 text-slate-950 font-bold shadow-lg shadow-amber-500/30`;
+        return 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/25';
       case 'rose':
-        return `${responsiveSize} bg-rose-500 text-white shadow-lg shadow-rose-500/30`;
+        return 'bg-rose-500 text-white font-semibold shadow-md shadow-rose-500/25';
       case 'emerald':
-        return `${responsiveSize} bg-emerald-600 text-white shadow-md shadow-emerald-600/30`;
+        return 'bg-emerald-600 text-white font-semibold shadow-md shadow-emerald-600/25';
+      case 'purple':
+        return 'bg-purple-600 text-white font-semibold shadow-md shadow-purple-600/25';
       default:
-        return `${responsiveSize} bg-sky-500 text-white shadow-lg shadow-sky-500/30`;
+        return 'bg-sky-500 text-white font-semibold shadow-md shadow-sky-500/25';
     }
   };
 
+  const selectSubTool = (targetTool: ToolMode) => {
+    setTool(targetTool);
+    setOpenMenu(null);
+  };
+
+  const drawTools: SubToolDef[] = [
+    {
+      id: 'polyline',
+      label: '연속선',
+      title: '연속선 / 측점 연결 (Polyline)',
+      icon: <Spline className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'polyline',
+      onSelect: () => selectSubTool('polyline')
+    },
+    {
+      id: 'line',
+      label: '직선',
+      title: '단일선 (Line)',
+      icon: <Minus className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'line',
+      onSelect: () => selectSubTool('line')
+    },
+    {
+      id: 'rectangle',
+      label: '사각형',
+      title: '사각형 그리기 (Rectangle)',
+      icon: <Square className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'rectangle',
+      onSelect: () => selectSubTool('rectangle')
+    },
+    {
+      id: 'circle',
+      label: '원',
+      title: '원 그리기 (Circle)',
+      icon: <Circle className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'circle',
+      onSelect: () => selectSubTool('circle')
+    },
+    {
+      id: 'ellipse',
+      label: '타원',
+      title: '타원 그리기 (Ellipse)',
+      icon: <EllipseIcon className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'ellipse',
+      onSelect: () => selectSubTool('ellipse')
+    },
+    {
+      id: 'polygon',
+      label: '다각형선',
+      title: '다각형 선 그리기 (폐합 Line)',
+      icon: <Pentagon className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'polygon',
+      onSelect: () => selectSubTool('polygon')
+    },
+    {
+      id: 'leader',
+      label: '인출선',
+      title: '인출선 (마커 없는 선형 글자 표시)',
+      icon: <LeaderIcon className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'leader',
+      onSelect: () => selectSubTool('leader')
+    }
+  ];
+
+  const editTools: SubToolDef[] = [
+    {
+      id: 'move',
+      label: '객체이동',
+      title: '객체 이동 (Move)',
+      icon: <Move className="w-4 h-4 shrink-0" />,
+      variant: 'amber',
+      isTool: 'move',
+      onSelect: () => selectSubTool('move')
+    },
+    {
+      id: 'offset',
+      label: '옵셋',
+      title: '간격띄우기 (Offset - 평행선/도형)',
+      icon: <OffsetIcon className="w-4 h-4 shrink-0" />,
+      variant: 'emerald',
+      isTool: 'offset',
+      onSelect: () => selectSubTool('offset')
+    },
+    {
+      id: 'break',
+      label: '끊기',
+      title: '선 끊기 (Break)',
+      icon: <Unlink className="w-4 h-4 shrink-0" />,
+      variant: 'rose',
+      isTool: 'break',
+      onSelect: () => selectSubTool('break')
+    },
+    {
+      id: 'trim',
+      label: '자르기',
+      title: '선 자르기 (Trim)',
+      icon: <Scissors className="w-4 h-4 shrink-0" />,
+      variant: 'rose',
+      isTool: 'trim',
+      onSelect: () => selectSubTool('trim')
+    },
+    {
+      id: 'extend',
+      label: '연장',
+      title: '선 연장 (Extend)',
+      icon: <ArrowUpRight className="w-4 h-4 shrink-0" />,
+      variant: 'emerald',
+      isTool: 'extend',
+      onSelect: () => selectSubTool('extend')
+    },
+    {
+      id: 'join',
+      label: '결합',
+      title: '선 결합 (Join)',
+      icon: <Link2 className="w-4 h-4 shrink-0" />,
+      variant: 'amber',
+      isTool: 'join',
+      onSelect: () => selectSubTool('join')
+    }
+  ];
+
+  const coordTools: SubToolDef[] = [
+    {
+      id: 'manual-point',
+      label: '좌표입력',
+      title: '좌표 직접 입력하여 측점 생성',
+      icon: <ManualPointIcon className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      onSelect: () => {
+        setOpenMenu(null);
+        onOpenManualPoint();
+      }
+    },
+    {
+      id: 'point',
+      label: '측점추가',
+      title: '화면 클릭으로 측점 추가',
+      icon: <MapPin className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'point',
+      onSelect: () => selectSubTool('point')
+    },
+    {
+      id: 'measure',
+      label: '거리측정',
+      title: '거리/구간 측정 (Measure)',
+      icon: <Ruler className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'measure',
+      onSelect: () => selectSubTool('measure')
+    }
+  ];
+
+  const activeDrawTool = drawTools.find(t => t.isTool === tool) || null;
+  const activeEditTool = editTools.find(t => t.isTool === tool) || null;
+  const activeCoordTool = coordTools.find(t => t.isTool === tool) || null;
+
+  const toggleCategory = (key: CategoryKey) => {
+    onCloseLayerPanel?.();
+    setFontPanelOpen(false);
+    setOpenMenu(prev => (prev === key ? null : key));
+  };
+
+  const handleToggleLayer = () => {
+    setOpenMenu(null);
+    setFontPanelOpen(false);
+    onToggleLayerPanel();
+  };
+
+  const handleToggleFont = () => {
+    setOpenMenu(null);
+    onCloseLayerPanel?.();
+    setFontPanelOpen(prev => !prev);
+  };
+
+  const handleDirectTool = (target: ToolMode) => {
+    setOpenMenu(null);
+    setFontPanelOpen(false);
+    setTool(target);
+  };
+
+  const openMenuMeta: { key: CategoryKey; title: string; items: SubToolDef[] } | null =
+    openMenu === 'draw'
+      ? { key: 'draw', title: '그리기 도구', items: drawTools }
+      : openMenu === 'edit'
+        ? { key: 'edit', title: '편집 도구', items: editTools }
+        : openMenu === 'coord'
+          ? { key: 'coord', title: '좌표 · 측정', items: coordTools }
+          : null;
+
+  const dockButtonBase =
+    'relative rounded-xl transition flex flex-col items-center justify-center gap-0.5 select-none whitespace-nowrap';
+
   return (
     <>
-      {/* 1. Desktop, Tablet & Landscape Phone Floating Dock (Left Vertical Center) */}
-      <div className="hidden sm:grid grid-cols-2 [@media(max-height:540px)]:grid-cols-3 gap-1 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 p-1.5 rounded-2xl shadow-2xl max-h-[calc(100%-16px)] overflow-y-auto">
-        {/* Pointer / Select */}
+      {/* Backdrop to dismiss open submenu or font panel when tapping canvas */}
+      {(openMenu || fontPanelOpen) && (
+        <div
+          className="fixed inset-0 z-10"
+          onClick={() => {
+            setOpenMenu(null);
+            setFontPanelOpen(false);
+          }}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* 1. Desktop, Tablet & Landscape Phone Dock (Left Vertical Center, Single Compact Column) */}
+      <div className="hidden sm:flex flex-col gap-0.5 [@media(max-height:540px)]:gap-[1px] absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 z-20 w-[54px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 p-1 rounded-2xl shadow-2xl max-h-[calc(100%-12px)] overflow-y-auto">
+        {/* Select */}
         <button
-          onClick={() => setTool('select')}
-          title="객체 선택"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'select')}`}
+          onClick={() => handleDirectTool('select')}
+          title="영역 / 객체 선택"
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${activeVariantClass(tool === 'select', 'sky')}`}
         >
-          <MousePointer className="w-4 h-4" />
+          <MousePointer className="w-4 h-4 shrink-0" />
+          <span className="text-[9px] leading-tight">선택</span>
         </button>
 
         {/* Pan */}
         <button
-          onClick={() => setTool('pan')}
+          onClick={() => handleDirectTool('pan')}
           title="화면 이동"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'pan')}`}
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${activeVariantClass(tool === 'pan', 'sky')}`}
         >
-          <Hand className="w-4 h-4" />
+          <Hand className="w-4 h-4 shrink-0" />
+          <span className="text-[9px] leading-tight">이동</span>
         </button>
 
-        {/* Multi-Select Mode Toggle */}
+        {/* Snap */}
         <button
-          onClick={() => setMultiSelectMode?.(prev => !prev)}
-          title={multiSelectMode ? '다중 선택 모드 켜짐' : '다중 선택 모드'}
-          className={`p-2.5 rounded-xl transition flex items-center justify-center relative ${btnClass(multiSelectMode, 'amber')}`}
-        >
-          <CheckSquare className="w-4 h-4" />
-          {multiSelectMode && (
-            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-amber-300 rounded-full animate-ping" />
-          )}
-        </button>
-
-        {/* Snap Toggle */}
-        <button
-          onClick={() => setSnapEnabled(prev => !prev)}
+          onClick={() => {
+            setOpenMenu(null);
+            setSnapEnabled(prev => !prev);
+          }}
           title={`자석 스냅 (${snapEnabled ? '켜짐' : '꺼짐'})`}
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(snapEnabled, 'emerald')}`}
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${activeVariantClass(snapEnabled, 'emerald')}`}
         >
-          <Magnet className="w-4 h-4" />
+          <Magnet className="w-4 h-4 shrink-0" />
+          <span className="text-[9px] leading-tight">스냅</span>
         </button>
 
-        <div className="col-span-2 [@media(max-height:540px)]:hidden h-px bg-slate-200 dark:bg-slate-700/60 my-0.5" />
+        <div className="h-px bg-slate-200 dark:bg-slate-700/70 my-0.5 mx-1" />
 
-        {/* Polyline */}
+        {/* Draw Category */}
         <button
-          onClick={() => setTool('polyline')}
-          title="연속선 / 측점 연결 (Polyline)"
-          className={`relative p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'polyline')}`}
+          onClick={() => toggleCategory('draw')}
+          title="그리기 (연속선·직선·사각형·원·타원·다각형선·인출선)"
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${
+            activeDrawTool
+              ? activeVariantClass(true, activeDrawTool.variant)
+              : openMenu === 'draw'
+                ? 'bg-slate-100 dark:bg-slate-800 text-sky-600 dark:text-sky-400 font-semibold'
+                : activeVariantClass(false)
+          }`}
         >
-          <Spline className="w-4 h-4" />
-          {tool === 'polyline' && (
-            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full animate-pulse" />
-          )}
+          {activeDrawTool ? activeDrawTool.icon : <Pencil className="w-4 h-4 shrink-0" />}
+          <span className="text-[9px] leading-tight truncate max-w-full">
+            {activeDrawTool ? activeDrawTool.label : '그리기'}
+          </span>
+          <ChevronRight className={`w-2.5 h-2.5 absolute right-0.5 top-1 opacity-70 transition-transform ${openMenu === 'draw' ? 'rotate-90' : ''}`} />
         </button>
 
-        {/* Line */}
+        {/* Edit Category */}
         <button
-          onClick={() => setTool('line')}
-          title="단일선 (Line)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'line')}`}
+          onClick={() => toggleCategory('edit')}
+          title="편집 (객체이동·옵셋·끊기·자르기·연장·결합)"
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${
+            activeEditTool
+              ? activeVariantClass(true, activeEditTool.variant)
+              : openMenu === 'edit'
+                ? 'bg-slate-100 dark:bg-slate-800 text-sky-600 dark:text-sky-400 font-semibold'
+                : activeVariantClass(false)
+          }`}
         >
-          <Minus className="w-4 h-4" />
+          {activeEditTool ? activeEditTool.icon : <Wrench className="w-4 h-4 shrink-0" />}
+          <span className="text-[9px] leading-tight truncate max-w-full">
+            {activeEditTool ? activeEditTool.label : '편집'}
+          </span>
+          <ChevronRight className={`w-2.5 h-2.5 absolute right-0.5 top-1 opacity-70 transition-transform ${openMenu === 'edit' ? 'rotate-90' : ''}`} />
         </button>
 
-        {/* Rectangle */}
+        {/* Coordinate & Measure Category */}
         <button
-          onClick={() => setTool('rectangle')}
-          title="사각형 그리기 (Rectangle)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'rectangle')}`}
+          onClick={() => toggleCategory('coord')}
+          title="좌표 · 측정 (좌표입력·측점추가·거리측정)"
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${
+            activeCoordTool
+              ? activeVariantClass(true, activeCoordTool.variant)
+              : openMenu === 'coord'
+                ? 'bg-slate-100 dark:bg-slate-800 text-sky-600 dark:text-sky-400 font-semibold'
+                : activeVariantClass(false)
+          }`}
         >
-          <Square className="w-4 h-4" />
+          {activeCoordTool ? activeCoordTool.icon : <MapPin className="w-4 h-4 shrink-0" />}
+          <span className="text-[9px] leading-tight truncate max-w-full">
+            {activeCoordTool ? activeCoordTool.label : '좌표'}
+          </span>
+          <ChevronRight className={`w-2.5 h-2.5 absolute right-0.5 top-1 opacity-70 transition-transform ${openMenu === 'coord' ? 'rotate-90' : ''}`} />
         </button>
 
-        {/* Circle */}
+        {/* Layer Panel Trigger */}
         <button
-          onClick={() => setTool('circle')}
-          title="원 그리기 (Circle - Line)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'circle')}`}
+          onClick={handleToggleLayer}
+          title="도면 레이어 관리"
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${activeVariantClass(showLayerPanel, 'purple')}`}
         >
-          <Circle className="w-4 h-4" />
+          <Layers className="w-4 h-4 shrink-0" />
+          <span className="text-[9px] leading-tight">레이어</span>
         </button>
 
-        {/* Ellipse */}
+        {/* Label Font Settings Trigger */}
         <button
-          onClick={() => setTool('ellipse')}
-          title="타원 그리기 (Ellipse - Line)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'ellipse')}`}
+          onClick={handleToggleFont}
+          title="지도·도면 라벨 폰트 설정"
+          className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${activeVariantClass(fontPanelOpen, 'sky')}`}
         >
-          <EllipseIcon className="w-4 h-4" />
-        </button>
-
-        {/* Polygon (Closed Line) */}
-        <button
-          onClick={() => setTool('polygon')}
-          title="다각형 선 그리기 (폐합 Line)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'polygon')}`}
-        >
-          <Pentagon className="w-4 h-4" />
-        </button>
-
-        {/* Leader (Line + Text without Marker) */}
-        <button
-          onClick={() => setTool('leader')}
-          title="인출선 (마커 없는 선형 글자 표시)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'leader')}`}
-        >
-          <LeaderIcon className="w-4 h-4" />
-        </button>
-
-        {/* Add Point */}
-        <button
-          onClick={() => setTool('point')}
-          title="측점 생성"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'point')}`}
-        >
-          <MapPin className="w-4 h-4" />
-        </button>
-
-        {/* Manual Input */}
-        <button
-          onClick={onOpenManualPoint}
-          title="좌표 직접 입력하여 측점 생성"
-          className="p-2.5 [@media(max-height:540px)]:p-2 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 hover:text-sky-700 dark:hover:text-sky-300 border border-transparent hover:border-sky-200 dark:hover:border-sky-500/30 transition flex items-center justify-center"
-        >
-          <div className="relative">
-            <MapPin className="w-4 h-4" />
-            <div className="absolute -bottom-1 -right-1 bg-white dark:bg-slate-900 rounded-full p-0.5 border border-sky-300 dark:border-sky-500/50">
-              <CheckSquare className="w-2 h-2" />
-            </div>
-          </div>
-        </button>
-
-        {/* Measure */}
-        <button
-          onClick={() => setTool('measure')}
-          title="거리/구간 측정 (Measure)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'measure')}`}
-        >
-          <Ruler className="w-4 h-4" />
-        </button>
-
-        <div className="col-span-2 [@media(max-height:540px)]:hidden h-px bg-slate-200 dark:bg-slate-700/60 my-0.5" />
-
-        {/* CAD Break */}
-        <button
-          onClick={() => setTool('break')}
-          title="선 끊기 (Break)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'break', 'rose')}`}
-        >
-          <Unlink className="w-4 h-4" />
-        </button>
-
-        {/* CAD Trim */}
-        <button
-          onClick={() => setTool('trim')}
-          title="선 자르기 (Trim)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'trim', 'rose')}`}
-        >
-          <Scissors className="w-4 h-4" />
-        </button>
-
-        {/* CAD Extend */}
-        <button
-          onClick={() => setTool('extend')}
-          title="선 연장 (Extend - 치수/경계)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'extend', 'emerald')}`}
-        >
-          <ArrowUpRight className="w-4 h-4" />
-        </button>
-
-        {/* CAD Join */}
-        <button
-          onClick={() => setTool('join')}
-          title="선 결합 (Join)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'join', 'amber')}`}
-        >
-          <Link2 className="w-4 h-4" />
-        </button>
-
-        {/* CAD Move */}
-        <button
-          onClick={() => setTool('move')}
-          title="객체 이동 (Move)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'move', 'amber')}`}
-        >
-          <Move className="w-4 h-4" />
-        </button>
-
-        {/* CAD Offset */}
-        <button
-          onClick={() => setTool('offset')}
-          title="간격띄우기 (Offset - 평행선/도형)"
-          className={`p-2.5 rounded-xl transition flex items-center justify-center ${btnClass(tool === 'offset', 'emerald')}`}
-        >
-          <OffsetIcon className="w-4 h-4" />
-        </button>
-
-        {/* Zoom Extents */}
-        <button
-          onClick={onZoomExtents}
-          title="전체 화면 맞춤"
-          className="p-2.5 [@media(max-height:540px)]:p-2 rounded-xl text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition flex items-center justify-center"
-        >
-          <Focus className="w-4 h-4" />
+          <Type className="w-4 h-4 shrink-0" />
+          <span className="text-[9px] leading-tight">폰트</span>
         </button>
       </div>
 
-      {/* 2. Mobile Responsive Bottom Dock (< sm) */}
-      <div className="sm:hidden fixed bottom-3 left-2 right-2 z-20 flex flex-col items-center">
-        {/* Expandable Extra Tools */}
-        {mobileExpanded && (
-          <div className="mb-2 w-full max-w-sm bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700 p-2 rounded-2xl shadow-2xl grid grid-cols-5 gap-1 animate-in slide-in-from-bottom-2 duration-150">
+      {/* Desktop / Tablet / Landscape Submenu Flyout (Right next to Left Dock) */}
+      {openMenuMeta && (
+        <div className="hidden sm:flex flex-col absolute left-[68px] sm:left-[72px] top-1/2 -translate-y-1/2 z-30 w-56 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 rounded-2xl shadow-2xl p-2.5 gap-2 max-h-[calc(100%-16px)] overflow-y-auto animate-in fade-in slide-in-from-left-2 duration-150">
+          <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-slate-800">
+            <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100 px-1">
+              {openMenuMeta.title}
+            </span>
             <button
-              onClick={() => { setTool('rectangle'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'rectangle' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
+              onClick={() => setOpenMenu(null)}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              title="닫기"
             >
-              <Square className="w-4 h-4" />
-              <span>사각형</span>
+              <X className="w-3.5 h-3.5" />
             </button>
-            <button
-              onClick={() => { setTool('circle'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'circle' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <Circle className="w-4 h-4" />
-              <span>원</span>
-            </button>
-            <button
-              onClick={() => { setTool('ellipse'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'ellipse' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <EllipseIcon className="w-4 h-4" />
-              <span>타원</span>
-            </button>
-            <button
-              onClick={() => { setTool('leader'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'leader' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <LeaderIcon className="w-4 h-4" />
-              <span>인출선</span>
-            </button>
-            <button
-              onClick={() => { setTool('break'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'break' ? 'bg-rose-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <Unlink className="w-4 h-4" />
-              <span>끊기</span>
-            </button>
-            <button
-              onClick={() => { setTool('trim'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'trim' ? 'bg-rose-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <Scissors className="w-4 h-4" />
-              <span>자르기</span>
-            </button>
-            <button
-              onClick={() => { setTool('extend'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'extend' ? 'bg-emerald-600 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <ArrowUpRight className="w-4 h-4" />
-              <span>연장</span>
-            </button>
-            <button
-              onClick={() => { setTool('join'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'join' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <Link2 className="w-4 h-4" />
-              <span>결합</span>
-            </button>
-            <button
-              onClick={() => { setTool('move'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'move' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <Move className="w-4 h-4" />
-              <span>객체이동</span>
-            </button>
-            <button
-              onClick={() => { setTool('offset'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'offset' ? 'bg-emerald-600 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <OffsetIcon className="w-4 h-4" />
-              <span>간격복사</span>
-            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {openMenuMeta.items.map(item => {
+              const isItemActive = item.isTool !== undefined && tool === item.isTool;
+              return (
+                <button
+                  key={item.id}
+                  onClick={item.onSelect}
+                  title={item.title}
+                  className={`min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-medium transition flex items-center gap-2 whitespace-nowrap border ${
+                    isItemActive
+                      ? `${activeVariantClass(true, item.variant)} border-transparent`
+                      : 'bg-slate-50/90 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700/70 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
-            <button
-              onClick={() => { onOpenManualPoint(); setMobileExpanded(false); }}
-              className="p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] text-sky-600 dark:text-sky-400"
-            >
-              <div className="relative">
-                <MapPin className="w-4 h-4" />
-                <div className="absolute -bottom-1 -right-1 bg-white dark:bg-slate-950 rounded-full p-0.5 border border-sky-300 dark:border-sky-500/50">
-                  <CheckSquare className="w-2 h-2" />
-                </div>
-              </div>
-              <span>좌표입력</span>
-            </button>
-            <button
-              onClick={() => { setTool('point'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'point' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <MapPin className="w-4 h-4" />
-              <span>측점추가</span>
-            </button>
-            <button
-              onClick={() => { setTool('polygon'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'polygon' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <Pentagon className="w-4 h-4" />
-              <span>다각형선</span>
-            </button>
-            <button
-              onClick={() => { setTool('measure'); setMobileExpanded(false); }}
-              className={`p-2 rounded-xl flex flex-col items-center gap-0.5 text-[10px] ${tool === 'measure' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-300'}`}
-            >
-              <Ruler className="w-4 h-4" />
-              <span>거리측정</span>
-            </button>
-            <button
-              onClick={() => { onZoomExtents(); setMobileExpanded(false); }}
-              className="p-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] text-slate-500 dark:text-slate-300"
-            >
-              <Focus className="w-4 h-4" />
-              <span>전체맞춤</span>
-            </button>
+      {/* Label Font Settings Popover (Anchored to Left Dock on sm+, Above Bottom Dock on Mobile) */}
+      {fontPanelOpen && (
+        <div className="fixed bottom-20 left-2 right-2 mx-auto max-w-sm max-h-[68vh] sm:mx-0 sm:right-auto sm:bottom-auto sm:absolute sm:left-[72px] sm:top-1/2 sm:-translate-y-1/2 sm:w-76 sm:max-w-[calc(100vw-88px)] sm:max-h-[calc(100%-24px)] overflow-y-auto z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 rounded-2xl shadow-2xl p-3.5 space-y-3 animate-in fade-in zoom-in-95 duration-150">
+          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+            <div className="flex items-center gap-1.5">
+              <Type className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <span className="text-xs font-bold text-slate-900 dark:text-white">라벨 폰트 설정</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => onChangeLabelFont(DEFAULT_LABEL_FONT)}
+                title="기본 심플 설정으로 초기화"
+                className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>초기화</span>
+              </button>
+              <button
+                onClick={() => setFontPanelOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                title="닫기"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Font Family Presets */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">서체</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {LABEL_FONT_PRESETS.map(preset => {
+                const active = labelFont.family === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    onClick={() => onChangeLabelFont({ ...labelFont, family: preset.id })}
+                    style={{ fontFamily: preset.css }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] border text-left transition flex items-center justify-between ${
+                      active
+                        ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-sky-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="truncate">{preset.label}</span>
+                    <span className={`text-[9px] font-mono ${active ? 'text-sky-100' : 'text-slate-400'}`}>Aa</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Style Mode */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">표현 스타일</div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: 'simple', label: '심플(기본)' },
+                  { id: 'layer', label: '레이어색' },
+                  { id: 'bold-halo', label: '굵게 강조' }
+                ] as { id: LabelFontStyleMode; label: string }[]
+              ).map(opt => (
+                <button
+                  key={opt.id}
+                  onClick={() => onChangeLabelFont({ ...labelFont, styleMode: opt.id })}
+                  className={`px-2 py-1.5 rounded-lg text-[10px] font-semibold border transition ${
+                    labelFont.styleMode === opt.id
+                      ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
+                      : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Size & Zoom Scaling */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">글자 크기</span>
+              <span className="font-mono font-bold text-sky-600 dark:text-sky-400 tabular-nums">{labelFont.sizePx}px</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => onChangeLabelFont({ ...labelFont, sizePx: Math.max(9, labelFont.sizePx - 1) })}
+                className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center"
+              >
+                -
+              </button>
+              <input
+                type="range"
+                min={9}
+                max={20}
+                step={1}
+                value={labelFont.sizePx}
+                onChange={e => onChangeLabelFont({ ...labelFont, sizePx: Number(e.target.value) })}
+                className="flex-1 accent-sky-500 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg"
+              />
+              <button
+                onClick={() => onChangeLabelFont({ ...labelFont, sizePx: Math.min(20, labelFont.sizePx + 1) })}
+                className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center"
+              >
+                +
+              </button>
+            </div>
+
+            <label className="flex items-center justify-between pt-1 cursor-pointer select-none">
+              <span className="text-[11px] text-slate-600 dark:text-slate-300">확대/축소 시 글자 크기 비례</span>
+              <input
+                type="checkbox"
+                checked={labelFont.scaleWithZoom}
+                onChange={e => onChangeLabelFont({ ...labelFont, scaleWithZoom: e.target.checked })}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
+              />
+            </label>
+          </div>
+
+          {/* Live Preview Swatch */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden grid grid-cols-2 text-center">
+            <div className="px-2 py-2 bg-[#f4efd8] flex items-center justify-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-600 border border-white shrink-0" />
+              <span
+                style={{
+                  fontFamily: getFontFamilyCss(labelFont.family),
+                  fontSize: `${Math.min(16, labelFont.sizePx)}px`,
+                  fontWeight: labelFont.styleMode === 'bold-halo' ? 600 : labelFont.styleMode === 'layer' ? 500 : 400,
+                  color: labelFont.styleMode === 'simple' ? '#1e293b' : '#0284c7',
+                  textShadow: labelFont.styleMode === 'bold-halo'
+                    ? '0 0 2px #fff, 0 0 2px #fff'
+                    : '0 0 1.5px rgba(255,255,255,0.85)'
+                }}
+              >
+                261112-05
+              </span>
+            </div>
+            <div className="px-2 py-2 bg-[#0f172a] flex items-center justify-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 border border-slate-900 shrink-0" />
+              <span
+                style={{
+                  fontFamily: getFontFamilyCss(labelFont.family),
+                  fontSize: `${Math.min(16, labelFont.sizePx)}px`,
+                  fontWeight: labelFont.styleMode === 'bold-halo' ? 600 : labelFont.styleMode === 'layer' ? 500 : 400,
+                  color: labelFont.styleMode === 'simple' ? '#f1f5f9' : '#38bdf8',
+                  textShadow: labelFont.styleMode === 'bold-halo'
+                    ? '0 0 2px #090d16, 0 0 2px #090d16'
+                    : '0 0 1.5px rgba(9,13,22,0.75)'
+                }}
+              >
+                261112-05
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Mobile Portrait Bottom Dock (< sm) */}
+      <div className="sm:hidden fixed bottom-2.5 left-2 right-2 z-20 flex flex-col items-center">
+        {/* Submenu Drawer Above Bottom Dock */}
+        {openMenuMeta && (
+          <div className="mb-2 w-full max-w-md bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 p-2.5 rounded-2xl shadow-2xl space-y-2 animate-in fade-in slide-in-from-bottom-2 duration-150">
+            <div className="flex items-center justify-between px-1 pb-1 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                {openMenuMeta.title}
+              </span>
+              <button
+                onClick={() => setOpenMenu(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                title="닫기"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className={`grid gap-1.5 ${openMenuMeta.items.length <= 3 ? 'grid-cols-3' : 'grid-cols-4'}`}>
+              {openMenuMeta.items.map(item => {
+                const isItemActive = item.isTool !== undefined && tool === item.isTool;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={item.onSelect}
+                    className={`min-h-[48px] p-2 rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-medium whitespace-nowrap border transition ${
+                      isItemActive
+                        ? `${activeVariantClass(true, item.variant)} border-transparent`
+                        : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700/70'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
-        {/* Primary Mobile Dock */}
-        <div className="w-full max-w-sm bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 px-2 py-1.5 rounded-2xl shadow-2xl flex items-center justify-between gap-1">
-          {/* Select */}
+        {/* Primary 8-Item Bottom Dock */}
+        <div className="w-full max-w-md bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 px-1 py-1 rounded-2xl shadow-2xl grid grid-cols-8 gap-0.5">
           <button
-            onClick={() => setTool('select')}
-            className={`p-2 rounded-xl transition flex flex-col items-center gap-0.5 ${
-              tool === 'select' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-400'
-            }`}
+            onClick={() => handleDirectTool('select')}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${activeVariantClass(tool === 'select', 'sky')}`}
           >
-            <MousePointer className="w-4 h-4" />
-            <span className="text-[9px]">영역선택</span>
+            <MousePointer className="w-4 h-4 shrink-0" />
+            <span className="text-[8.5px] leading-tight">선택</span>
           </button>
 
-          {/* Multi-Select Toggle for Smartphone / Tablet */}
           <button
-            onClick={() => setMultiSelectMode?.(prev => !prev)}
-            className={`p-2 rounded-xl transition flex flex-col items-center gap-0.5 relative ${
-              multiSelectMode ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-500 dark:text-slate-400'
-            }`}
+            onClick={() => handleDirectTool('pan')}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${activeVariantClass(tool === 'pan', 'sky')}`}
           >
-            <CheckSquare className="w-4 h-4" />
-            <span className="text-[9px]">{multiSelectMode ? '다중 ON' : '다중선택'}</span>
-            {multiSelectMode && (
-              <span className="absolute top-1 right-1 w-1.5 h-1.5 bg-amber-900 dark:bg-amber-950 rounded-full animate-ping" />
-            )}
+            <Hand className="w-4 h-4 shrink-0" />
+            <span className="text-[8.5px] leading-tight">이동</span>
           </button>
 
-          {/* Pan */}
           <button
-            onClick={() => setTool('pan')}
-            className={`p-2 rounded-xl transition flex flex-col items-center gap-0.5 ${
-              tool === 'pan' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-400'
-            }`}
+            onClick={() => {
+              setOpenMenu(null);
+              setFontPanelOpen(false);
+              setSnapEnabled(prev => !prev);
+            }}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${activeVariantClass(snapEnabled, 'emerald')}`}
           >
-            <Hand className="w-4 h-4" />
-            <span className="text-[9px]">이동</span>
+            <Magnet className="w-4 h-4 shrink-0" />
+            <span className="text-[8.5px] leading-tight">스냅</span>
           </button>
 
-          {/* Polyline */}
           <button
-            onClick={() => { setTool('polyline'); }}
-            className={`p-2 rounded-xl transition flex flex-col items-center gap-0.5 relative ${
-              tool === 'polyline' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-400'
+            onClick={() => toggleCategory('draw')}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${
+              activeDrawTool
+                ? activeVariantClass(true, activeDrawTool.variant)
+                : openMenu === 'draw'
+                  ? 'bg-slate-100 dark:bg-slate-800 text-sky-600 dark:text-sky-400 font-semibold'
+                  : activeVariantClass(false)
             }`}
           >
-            <Spline className="w-4 h-4" />
-            <span className="text-[9px] font-semibold">연속선</span>
-            {tool === 'polyline' && (
-              <span className="absolute top-1 right-1 w-1.5 h-1.5 bg-emerald-400 rounded-full animate-ping" />
-            )}
+            {activeDrawTool ? activeDrawTool.icon : <Pencil className="w-4 h-4 shrink-0" />}
+            <span className="text-[8.5px] leading-tight truncate max-w-full">
+              {activeDrawTool ? activeDrawTool.label : '그리기'}
+            </span>
+            <ChevronUp className={`w-2 h-2 absolute right-0.5 top-0.5 opacity-65 transition-transform ${openMenu === 'draw' ? 'rotate-180' : ''}`} />
           </button>
 
-          {/* Line */}
           <button
-            onClick={() => { setTool('line'); }}
-            className={`p-2 rounded-xl transition flex flex-col items-center gap-0.5 ${
-              tool === 'line' ? 'bg-sky-500 text-white' : 'text-slate-500 dark:text-slate-400'
+            onClick={() => toggleCategory('edit')}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${
+              activeEditTool
+                ? activeVariantClass(true, activeEditTool.variant)
+                : openMenu === 'edit'
+                  ? 'bg-slate-100 dark:bg-slate-800 text-sky-600 dark:text-sky-400 font-semibold'
+                  : activeVariantClass(false)
             }`}
           >
-            <Minus className="w-4 h-4" />
-            <span className="text-[9px]">직선</span>
+            {activeEditTool ? activeEditTool.icon : <Wrench className="w-4 h-4 shrink-0" />}
+            <span className="text-[8.5px] leading-tight truncate max-w-full">
+              {activeEditTool ? activeEditTool.label : '편집'}
+            </span>
+            <ChevronUp className={`w-2 h-2 absolute right-0.5 top-0.5 opacity-65 transition-transform ${openMenu === 'edit' ? 'rotate-180' : ''}`} />
           </button>
 
-          {/* Snap */}
           <button
-            onClick={() => setSnapEnabled(prev => !prev)}
-            className={`p-2 rounded-xl transition flex flex-col items-center gap-0.5 ${
-              snapEnabled ? 'bg-emerald-600 text-white' : 'text-slate-500 dark:text-slate-400'
+            onClick={() => toggleCategory('coord')}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${
+              activeCoordTool
+                ? activeVariantClass(true, activeCoordTool.variant)
+                : openMenu === 'coord'
+                  ? 'bg-slate-100 dark:bg-slate-800 text-sky-600 dark:text-sky-400 font-semibold'
+                  : activeVariantClass(false)
             }`}
           >
-            <Magnet className="w-4 h-4" />
-            <span className="text-[9px]">스냅</span>
+            {activeCoordTool ? activeCoordTool.icon : <MapPin className="w-4 h-4 shrink-0" />}
+            <span className="text-[8.5px] leading-tight truncate max-w-full">
+              {activeCoordTool ? activeCoordTool.label : '좌표'}
+            </span>
+            <ChevronUp className={`w-2 h-2 absolute right-0.5 top-0.5 opacity-65 transition-transform ${openMenu === 'coord' ? 'rotate-180' : ''}`} />
           </button>
 
-          {/* More Toggle */}
           <button
-            onClick={() => setMobileExpanded(prev => !prev)}
-            className="p-2 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex flex-col items-center gap-0.5"
+            onClick={handleToggleLayer}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${activeVariantClass(showLayerPanel, 'purple')}`}
           >
-            {mobileExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-            <span className="text-[9px]">더보기</span>
+            <Layers className="w-4 h-4 shrink-0" />
+            <span className="text-[8.5px] leading-tight">레이어</span>
+          </button>
+
+          <button
+            onClick={handleToggleFont}
+            className={`${dockButtonBase} min-h-[44px] py-1 px-0.5 ${activeVariantClass(fontPanelOpen, 'sky')}`}
+          >
+            <Type className="w-4 h-4 shrink-0" />
+            <span className="text-[8.5px] leading-tight">폰트</span>
           </button>
         </div>
       </div>
@@ -525,7 +815,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <strong className="text-sky-600 dark:text-sky-400 font-semibold">{activePointsCount}</strong>점
           </span>
 
-          {/* Finish drawing button (for multi-vertex tools) */}
           {(tool === 'polyline' || tool === 'polygon' || tool === 'measure') && (
             <button
               onClick={onFinishDrawing}
@@ -541,7 +830,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             </button>
           )}
 
-          {/* Cancel drawing button */}
           <button
             onClick={onCancelDrawing}
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium text-[11px] whitespace-nowrap shrink-0 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition"
@@ -552,8 +840,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         </div>
       )}
 
-      {/* 4. Top Right Quick Undo / Redo */}
-      <div className="absolute top-14 right-2 sm:top-20 sm:right-3 z-20 flex items-center gap-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 p-1 rounded-xl shadow-lg">
+      {/* 4. Top Right Quick Undo / Redo (Vertical Stack) */}
+      <div className="absolute top-14 right-2 sm:top-4 sm:right-3 z-20 flex flex-col items-center gap-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-700/80 p-1 rounded-xl shadow-lg">
         <button
           onClick={onUndo}
           disabled={!canUndo}
