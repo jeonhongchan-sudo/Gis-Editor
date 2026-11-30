@@ -9,7 +9,7 @@ import {
   Upload, 
   Download, 
   HelpCircle,
-  Settings,
+  Menu,
   X,
   Sun,
   Moon,
@@ -199,19 +199,19 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
           </div>
         </div>
 
-        {/* Right: Single Unified Settings Menu Trigger */}
+        {/* Right: Single Unified Hamburger Menu Trigger */}
         <div className="relative flex items-center shrink-0">
           <button
             onClick={() => setSettingsOpen(prev => !prev)}
-            title="설정 및 파일 · 데이터 메뉴"
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition ${
+            title="메뉴 (불러오기 · 내보내기 · 측점표 · 속성 · 테마 · 도움말)"
+            aria-label="메뉴"
+            className={`p-2 rounded-xl border transition ${
               settingsOpen
                 ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
                 : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
             }`}
           >
-            <Settings className={`w-4 h-4 transition-transform duration-200 ${settingsOpen ? 'rotate-45' : ''}`} />
-            <span>설정</span>
+            {settingsOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
 
           {settingsOpen && (
@@ -220,8 +220,8 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
               <div className="fixed sm:absolute right-2 sm:right-0 top-13 sm:top-full sm:mt-2 w-72 max-w-[calc(100vw-16px)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl p-3 z-50 space-y-2.5 animate-in fade-in slide-in-from-top-2 duration-150">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-1.5">
-                    <Settings className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                    <span className="text-xs font-bold text-slate-900 dark:text-white">설정 및 메뉴</span>
+                    <Menu className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">메뉴</span>
                   </div>
                   <button
                     onClick={() => setSettingsOpen(false)}
