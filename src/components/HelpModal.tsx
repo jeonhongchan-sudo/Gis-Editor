@@ -56,16 +56,13 @@ export const HelpModal: React.FC<HelpModalProps> = ({ onClose, onCreateSampleDat
           <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
             <div className="flex items-center gap-2 text-sky-600 dark:text-sky-400 font-semibold text-sm">
               <Database className="w-4 h-4" />
-              <span>1. 속성(OD) 및 템플릿 시스템</span>
+              <span>1. 속성(OD) 및 상단 삼선(☰) 메뉴</span>
             </div>
             <p>
-              • <strong>객체 속성(OD)</strong>: 각 측점과 선에 고유한 속성 데이터를 입력할 수 있습니다. 상단 [속성(OD)] 메뉴에서 관리하세요.
+              • <strong>상단 삼선(☰) 메뉴</strong>: 우측 상단 <strong>메뉴(☰)</strong> 버튼에서 불러오기, 내보내기, 측점표, 속성(OD), 라이트/다크 모드, 도움말을 한곳에서 편리하게 열 수 있습니다.
             </p>
             <p>
-              • <strong>템플릿 기능</strong>: 반복되는 입력 항목을 템플릿으로 만들어 저장하세요. IndexedDB에 영구 저장되어 다른 프로젝트에서도 즉시 불러올 수 있습니다.
-            </p>
-            <p>
-              • <strong>공유 및 이식</strong>: 작성한 템플릿을 파일로 내보내 동료와 공유하거나 다른 기기에서 불러와 작업 효율을 높일 수 있습니다.
+              • <strong>객체 속성(OD) 및 템플릿</strong>: 각 측점과 선에 고유한 속성 데이터를 입력하고, 반복되는 입력 항목은 템플릿으로 브라우저(IndexedDB)에 영구 저장하거나 파일로 공유할 수 있습니다.
             </p>
           </div>
 
@@ -73,16 +70,16 @@ export const HelpModal: React.FC<HelpModalProps> = ({ onClose, onCreateSampleDat
           <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
             <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 font-semibold text-sm">
               <Magnet className="w-4 h-4" />
-              <span>2. 정밀 드로잉 및 스냅(Snap)</span>
+              <span>2. 계층형 편집 도구 및 정밀 스냅(Snap)</span>
             </div>
             <p>
-              • <strong>자석 스냅</strong>: 선 연결 시 측점 근처에서 녹색 원/사각형으로 자동 흡착됩니다. 모바일에서는 스냅 시 <strong>햅틱 진동</strong> 피드백이 제공됩니다.
+              • <strong>계층형 툴바</strong>: 좌측 도구창은 <strong>선택·이동·스냅</strong> 기본 도구와 <strong>그리기</strong>(연속선·직선·사각형·원·타원·다각형·지시선), <strong>편집</strong>(객체이동·옵셋·끊기·자르기·연장·결합), <strong>좌표</strong>(좌표입력·측점추가), <strong>레이어</strong>, <strong>폰트</strong> 메뉴로 깔끔하게 묶여 있습니다.
             </p>
             <p>
-              • <strong>실시간 계산</strong>: 선 작업 중 구간 길이, 총 연장, 폐합 시의 면적(㎡ 및 평 단위)이 화면 하단에 실시간으로 표시됩니다.
+              • <strong>다중 선택 및 실행취소</strong>: 영역 선택 또는 개체 추가 클릭으로 여러 개체를 동시에 선택할 수 있으며, 상단 <strong>실행취소 / 다시실행</strong> 버튼으로 작업을 되돌릴 수 있습니다.
             </p>
             <p>
-              • <strong>레이어 변경</strong>: 개체를 선택하여 레이어를 변경하거나, 여러 개체를 선택하여 일괄 삭제 및 레이어 이동이 가능합니다.
+              • <strong>자석 스냅 및 실시간 계산</strong>: 선 연결 시 측점 근처에 자동 흡착(모바일 햅틱 진동 지원)되며, 구간 길이·총 연장·폐합 면적(㎡ 및 평)이 하단에 실시간 표시됩니다.
             </p>
           </div>
 
@@ -90,13 +87,13 @@ export const HelpModal: React.FC<HelpModalProps> = ({ onClose, onCreateSampleDat
           <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
             <div className="flex items-center gap-2 text-purple-600 dark:text-purple-400 font-semibold text-sm">
               <Layers className="w-4 h-4" />
-              <span>3. 레이어 제어 및 시인성</span>
+              <span>3. 레이어 제어 및 글꼴 스타일</span>
             </div>
             <p>
-              • <strong>레이어 ON/OFF</strong>: 우측 레이어 패널에서 불필요한 레이어를 숨길 수 있습니다. 숨겨진 레이어는 작업 중에도 다시 켜기 전까지는 나타나지 않습니다.
+              • <strong>레이어 제어</strong>: 좌측 편집 도구창의 <strong>레이어</strong> 버튼을 눌러 레이어별 표시(ON/OFF), 잠금, 색상, 선 두께를 관리하고 선택한 개체의 레이어를 일괄 변경할 수 있습니다.
             </p>
             <p>
-              • <strong>기본 레이어</strong>: 새 파일을 불러오면 기본적으로 '0' 레이어로 생성되며, 사용자가 원하는 대로 레이어 구조를 편집할 수 있습니다.
+              • <strong>폰트 설정</strong>: 같은 편집 도구창의 <strong>폰트</strong> 버튼에서 화면 라벨 글꼴·크기·스타일을 즉시 변경할 수 있습니다.
             </p>
           </div>
 
@@ -121,10 +118,13 @@ export const HelpModal: React.FC<HelpModalProps> = ({ onClose, onCreateSampleDat
           <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
             <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 font-semibold text-sm">
               <FileCode className="w-4 h-4" />
-              <span>5. 성과물 내보내기 (SHP, GeoJSON, CSV)</span>
+              <span>5. 성과물 내보내기 (DXF, GeoJSON, SHP, CSV)</span>
             </div>
             <p>
-              • <strong>SHP / GeoJSON</strong>: QGIS 등 GIS 소프트웨어와 호환되는 표준 포맷입니다. 입력한 모든 OD 속성 데이터가 포함됩니다.
+              • <strong>AutoCAD 도면 (.DXF)</strong>: 현재 레이어명, 색상, 선·닫힌 도형, 측점(이름 라벨 포함), 문자 크기와 회전 각도를 <strong>순수 2D(Z=0)</strong> 도면으로 내보내어 CAD에서 <code>JOIN</code>·<code>TRIM</code> 작업 시 3D 높이 충돌이 발생하지 않습니다. 가장 호환성이 높은 <strong>AutoCAD R12(AC1009 · EUC-KR)</strong> 형식으로 저장되어 구형(Map 2000 등)부터 최신 AutoCAD까지 안정적으로 열립니다. <em>(구형 CAD에서 DXF가 읽기 전용으로 열리면 DWG로 다른 이름 저장 후 편집하세요.)</em>
+            </p>
+            <p>
+              • <strong>SHP / GeoJSON</strong>: QGIS·AutoCAD Map 등과 호환되는 표준 포맷 및 기기 간 백업용 포맷입니다. SHP 도형은 <strong>순수 2D(X, Y)</strong> 로 유지되며, Z값과 모든 OD 속성 데이터는 DBF 속성 테이블에 별도 보관됩니다.
             </p>
             <p>
               • <strong>CSV 좌표</strong>: 엑셀에서 즉시 확인 가능한 측점 리스트를 생성합니다.

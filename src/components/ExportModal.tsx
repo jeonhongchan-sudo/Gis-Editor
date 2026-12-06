@@ -12,11 +12,13 @@ import {
   Check, 
   Globe2,
   Info,
-  FileText
+  FileText,
+  PenTool
 } from 'lucide-react';
 import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText } from '../types/cad';
 import { downloadBlob, downloadTextFile, exportToShapefileZip } from '../utils/shpExporter';
 import { exportToGeoJson } from '../utils/geoJsonExporter';
+import { exportToDxf } from '../utils/dxfExporter';
 import { COORDINATE_SYSTEMS } from '../utils/projections';
 
 interface ExportModalProps {
@@ -52,6 +54,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [baseProjectName, setBaseProjectName] = useState<string>(() => `현장성과_${todayStr}`);
   
   // Specific filenames derived from base or editable
+  const [dxfFileName, setDxfFileName] = useState<string>(() => `현장성과_${todayStr}`);
   const [shpFileName, setShpFileName] = useState<string>(() => `현장성과_${todayStr}`);
   const [csvFileName, setCsvFileName] = useState<string>(() => `현장성과_${todayStr}`);
   const [geoJsonFileName, setGeoJsonFileName] = useState<string>(() => `현장성과_${todayStr}`);
@@ -107,6 +110,31 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       showSuccess(`${isWgs84 ? 'WGS84 지도용' : '기기 통합 백업'} 파일(${filename})이 저장되었습니다.`);
     } catch (err: any) {
       alert('GeoJSON 생성 중 오류가 발생했습니다: ' + err.message);
+    } finally {
+      isProcessingRef.current = false;
+    }
+  };
+
+  // 0.5. Export CAD DXF (.dxf - AutoCAD R12 EUC-KR)
+  const handleExportDXF = async () => {
+    if (isProcessingRef.current) return;
+    try {
+      isProcessingRef.current = true;
+      const dxfContent = exportToDxf({
+        points,
+        lines,
+        polylines,
+        polygons,
+        texts,
+        layers,
+        includePointLabels: true
+      });
+      const cleanName = (dxfFileName.trim() || `cad_drawing_${todayStr}`).replace(/\.dxf$/i, '');
+      const filename = `${cleanName}.dxf`;
+      await downloadTextFile(dxfContent, filename, 'euc-kr', 'application/dxf');
+      showSuccess(`CAD 도면 파일(${filename})이 저장되었습니다.`);
+    } catch (err: any) {
+      alert('DXF 생성 중 오류가 발생했습니다: ' + err.message);
     } finally {
       isProcessingRef.current = false;
     }
@@ -228,7 +256,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <span>통합 데이터 내보내기</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              기기 간 협업 및 통합 관리를 위한 <strong>GeoJSON 백업</strong> 또는 GIS 표준 데이터를 생성합니다.
+              CAD 도면 <strong>DXF</strong>, 기기 간 <strong>GeoJSON 백업</strong> 또는 GIS 표준 데이터를 생성합니다.
             </p>
           </div>
           <button
@@ -254,6 +282,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   const val = e.target.value;
                   setBaseProjectName(val);
                   const sanitized = val.trim() || `현장성과_${todayStr}`;
+                  setDxfFileName(sanitized);
                   setShpFileName(sanitized);
                   setCsvFileName(sanitized);
                   setGeoJsonFileName(sanitized);
@@ -346,6 +375,43 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             >
               <Download className="w-4 h-4" />
               {geoJsonMode === 'wgs84' ? '지도용 WGS84 GeoJSON 다운로드' : '백업용 GeoJSON 다운로드'}
+            </button>
+          </div>
+
+          {/* Option 0.5: AutoCAD DXF Export */}
+          <div className="p-4 bg-amber-50/40 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-500/40 hover:border-amber-500 rounded-2xl flex flex-col gap-3 transition shadow-sm">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <PenTool className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">AutoCAD 도면 (.DXF)</h3>
+                <span className="text-[10px] bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-full font-bold">
+                  레이어 · 색상 · 각도 유지
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                현재 레이어명, 색상, 선·도형, 측점, 문자 크기 및 회전 각도를 유지하여 CAD용 DXF 파일로 저장합니다.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 p-2 bg-white dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800 text-xs">
+              <span className="text-slate-500 dark:text-slate-400 font-medium shrink-0">DXF 파일명:</span>
+              <input
+                type="text"
+                value={dxfFileName}
+                onChange={e => setDxfFileName(e.target.value)}
+                placeholder="DXF 파일명 입력"
+                className="bg-transparent text-amber-700 dark:text-amber-400 font-semibold outline-none flex-1 min-w-0"
+              />
+              <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 shrink-0">.dxf</span>
+            </div>
+
+            <button
+              onClick={handleExportDXF}
+              disabled={points.length === 0 && totalLinesCount === 0 && polygons.length === 0 && texts.length === 0}
+              className="w-full py-2.5 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl shadow-md shadow-amber-600/30 flex items-center justify-center gap-1.5 transition active:scale-98"
+            >
+              <Download className="w-4 h-4" />
+              CAD 도면 (.DXF) 다운로드
             </button>
           </div>
 
