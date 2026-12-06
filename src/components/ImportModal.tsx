@@ -394,7 +394,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               polygons: [],
               texts: parsed.texts || [],
               layers: parsed.layers || [],
-              layerName: parsed.name || jsonFile.name
+              layerName: parsed.name || jsonFile.name,
+              ...(parsed.dxfMeta ? { dxfMeta: parsed.dxfMeta } : {})
             };
             setShpResult(unified);
             setSelectedLayerIds(new Set(unified.layers.map(l => l.id)));
@@ -756,7 +757,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       chosenLayer = availableLayers.find(l => l.id === targetCsvLayerId) || availableLayers[0] || DEFAULT_ZERO_LAYER;
     }
 
-    const points = buildCADPointsFromCSV(filteredCsvRows, csvMapping, chosenLayer.id);
+    const points = buildCADPointsFromCSV(filteredCsvRows, csvMapping, chosenLayer.id, {
+      textHeight: chosenLayer.defaultTextHeight,
+      textStyle: chosenLayer.defaultTextStyle,
+      dxfAci: chosenLayer.defaultTextAci,
+      color: chosenLayer.defaultTextColor
+    });
     if (points.length === 0) {
       alert('유효한 좌표가 없습니다. 열 매핑을 확인해 주세요.');
       return;

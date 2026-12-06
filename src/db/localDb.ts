@@ -1,11 +1,12 @@
 import Dexie, { type EntityTable } from 'dexie';
-import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, AttributeTemplate } from '../types/cad';
+import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, AttributeTemplate, DxfDrawingMeta } from '../types/cad';
 
 interface LocalProject {
   id: number;
   name: string;
   createdAt: number;
   updatedAt: number;
+  dxfMeta?: DxfDrawingMeta;
 }
 
 export class CADDatabase extends Dexie {

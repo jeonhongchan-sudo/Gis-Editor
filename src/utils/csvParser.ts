@@ -227,9 +227,19 @@ export function parseCSVPreview(
 export function buildCADPointsFromCSV(
   rows: string[][],
   mapping: CSVColumnMapping,
-  layerId: string = 'layer-0'
+  layerId: string = 'layer-0',
+  layerDefaults?: {
+    textHeight?: number;
+    textStyle?: string;
+    dxfAci?: number;
+    color?: string;
+  }
 ): CADPoint[] {
   const points: CADPoint[] = [];
+  const defaultH =
+    layerDefaults?.textHeight && Number.isFinite(layerDefaults.textHeight) && layerDefaults.textHeight > 0
+      ? layerDefaults.textHeight
+      : 1;
 
   rows.forEach((row, idx) => {
     const rawValX = Number(row[mapping.xCol]);
@@ -264,6 +274,19 @@ export function buildCADPointsFromCSV(
       nameVal = String(idx + 1);
     }
 
+    const attrs: Record<string, string | number> = {
+      TEXTSTRING: nameVal,
+      TEXTHEIGHT: defaultH,
+      'marker-symbol': 'circle',
+      'marker-size': 'medium'
+    };
+    if (layerDefaults?.textStyle) {
+      attrs.TEXTSTYLE = layerDefaults.textStyle;
+    }
+    if (layerDefaults?.dxfAci !== undefined && Number.isInteger(layerDefaults.dxfAci) && layerDefaults.dxfAci > 0 && layerDefaults.dxfAci < 256) {
+      attrs.DXF_ACI = layerDefaults.dxfAci;
+    }
+
     points.push({
       id: `point-${idx + 1}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name: nameVal,
@@ -271,13 +294,9 @@ export function buildCADPointsFromCSV(
       y: cadY,
       z: zVal,
       layerId,
+      ...(layerDefaults?.color ? { color: layerDefaults.color } : {}),
       isSurveyNode: true,
-      attributes: {
-        TEXTSTRING: nameVal,
-        TEXTHEIGHT: 1,
-        'marker-symbol': 'circle',
-        'marker-size': 'medium'
-      }
+      attributes: attrs
     });
   });
 

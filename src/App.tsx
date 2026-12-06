@@ -18,12 +18,18 @@ import {
   CADPolygon, 
   CADPolyline, 
   CADText, 
+  DxfDrawingMeta,
   HistoryStep, 
   Point2D, 
   SnapPoint, 
   ToolMode,
   UnifiedCADData 
 } from './types/cad';
+import {
+  applyLayerLineDefaults,
+  mergeDxfDrawingMeta,
+  mergeLayerCadDefaults
+} from './utils/layerDefaults';
 import { CADCanvas } from './components/CADCanvas';
 import { Toolbar } from './components/Toolbar';
 import { CoordinateBar } from './components/CoordinateBar';
@@ -167,6 +173,21 @@ export default function App() {
   const [polylines, setPolylines] = useState<CADPolyline[]>([]);
   const [polygons, setPolygons] = useState<CADPolygon[]>([]);
   const [texts, setTexts] = useState<CADText[]>([]);
+  const [dxfMeta, setDxfMeta] = useState<DxfDrawingMeta | undefined>(undefined);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (currentProjectId === null) {
+      setDxfMeta(undefined);
+      return;
+    }
+    db.projects.get(currentProjectId).then(proj => {
+      if (!cancelled) {
+        setDxfMeta(proj?.dxfMeta);
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [currentProjectId]);
 
   // Sync DB results to local state for fast canvas rendering and transient edits
   useEffect(() => {
@@ -493,14 +514,18 @@ export default function App() {
   };
 
   const handleAddLine = async (line: CADLine) => {
-    setLines(prev => [...prev, line]);
-    await saveEntityToDb('lines', line);
+    const targetLayer = layers.find(l => l.id === line.layerId);
+    const enriched = applyLayerLineDefaults(line, targetLayer);
+    setLines(prev => [...prev, enriched]);
+    await saveEntityToDb('lines', enriched);
     pushHistory('단일선 추가');
   };
 
   const handleAddPolyline = async (polyline: CADPolyline) => {
-    setPolylines(prev => [...prev, polyline]);
-    await saveEntityToDb('polylines', polyline);
+    const targetLayer = layers.find(l => l.id === polyline.layerId);
+    const enriched = applyLayerLineDefaults(polyline, targetLayer);
+    setPolylines(prev => [...prev, enriched]);
+    await saveEntityToDb('polylines', enriched);
     pushHistory('연속선 추가');
   };
 
@@ -962,8 +987,10 @@ export default function App() {
       pid = await db.projects.add({ 
         name: data.layerName || '현장 프로젝트', 
         createdAt: Date.now(), 
-        updatedAt: Date.now() 
+        updatedAt: Date.now(),
+        ...(data.dxfMeta ? { dxfMeta: data.dxfMeta } : {})
       });
+      setDxfMeta(data.dxfMeta);
 
       // 4. Atomic Database Transaction for Replace (all data)
       const p = pid!;
@@ -989,13 +1016,19 @@ export default function App() {
         polygons.length === 0 &&
         texts.length === 0;
       const baseExistingLayers = layers.length > 0 ? layers : DEFAULT_LAYERS;
+      const mergedMeta = mergeDxfDrawingMeta(isEmptyCanvas ? undefined : dxfMeta, data.dxfMeta);
+      setDxfMeta(mergedMeta);
+
       if (pid === null) {
         pid = await db.projects.add({ 
           name: data.layerName || '현장 프로젝트', 
           createdAt: Date.now(), 
-          updatedAt: Date.now() 
+          updatedAt: Date.now(),
+          ...(mergedMeta ? { dxfMeta: mergedMeta } : {})
         });
         await db.layers.bulkPut(baseExistingLayers.map(l => ({ ...l, projectId: pid! })));
+      } else if (data.dxfMeta) {
+        await db.projects.update(pid, { dxfMeta: mergedMeta, updatedAt: Date.now() });
       }
 
       const incomingLayers = data.layers && data.layers.length > 0 ? data.layers : DEFAULT_LAYERS;
@@ -1011,12 +1044,9 @@ export default function App() {
         const existing = existingLayersById.get(newLayer.id) || existingLayersByName.get(nameKey);
         if (existing) {
           idMap.set(newLayer.id, existing.id);
-          if ((wasNullProject || isEmptyCanvas) && newLayer.color) {
-            layersToAppend.push({
-              ...existing,
-              color: newLayer.color,
-              lineWidth: newLayer.lineWidth || existing.lineWidth
-            });
+          const mergedLayer = mergeLayerCadDefaults(existing, newLayer, wasNullProject || isEmptyCanvas);
+          if (JSON.stringify(mergedLayer) !== JSON.stringify(existing)) {
+            layersToAppend.push(mergedLayer);
           }
         } else {
           layersToAppend.push(newLayer);
@@ -1241,6 +1271,7 @@ export default function App() {
           mapConfig={mapConfig}
           onChangeMapConfig={setMapConfig}
           labelFont={labelFont}
+          dxfMeta={dxfMeta}
           onOpenFontPanel={() => {
             setShowLayerPanel(false);
             setFontPanelOpen(true);
@@ -2124,6 +2155,7 @@ export default function App() {
       {showExportModal && (
         <ExportModal
           layers={layers} points={points} lines={lines} polylines={polylines} polygons={polygons} texts={texts}
+          dxfMeta={dxfMeta}
           defaultSourceCrs={mapConfig.sourceCrs}
           onClose={() => setShowExportModal(false)}
         />
@@ -2164,6 +2196,7 @@ export default function App() {
           onClose={() => setShowManualPointModal(false)}
           activeLayerId={activeLayerId}
           layers={layers}
+          dxfMeta={dxfMeta}
           nextPointNumber={points.length + 1}
         />
       )}
@@ -2204,9 +2237,9 @@ export default function App() {
     }
   }
   async function handleChangeLayerColor(id: string, color: string) {
-    setLayers(prev => prev.map(l => l.id === id ? { ...l, color } : l));
+    setLayers(prev => prev.map(l => l.id === id ? { ...l, color, dxfAci: undefined } : l));
     if (currentProjectId !== null) {
-      await db.layers.where('id').equals(id).modify({ color });
+      await db.layers.where('id').equals(id).modify({ color, dxfAci: undefined });
     }
   }
   async function handleAddLayer(name: string, color: string) {

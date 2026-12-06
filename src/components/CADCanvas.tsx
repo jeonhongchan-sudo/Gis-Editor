@@ -22,11 +22,13 @@ import {
   CADPolygon, 
   CADPolyline, 
   CADText, 
+  DxfDrawingMeta,
   Point2D, 
   SnapPoint, 
   SnapType, 
   ToolMode 
 } from '../types/cad';
+import { buildPointAttributesWithLayerDefaults } from '../utils/layerDefaults';
 import { 
   distance2D, 
   findSnapPoint, 
@@ -119,6 +121,7 @@ interface CADCanvasProps {
   onChangeMapConfig: React.Dispatch<React.SetStateAction<VWorldOverlayConfig>>;
   labelFont?: LabelFontConfig;
   onOpenFontPanel?: () => void;
+  dxfMeta?: DxfDrawingMeta;
 }
 
 export const CADCanvas: React.FC<CADCanvasProps> = ({
@@ -160,7 +163,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   mapConfig,
   onChangeMapConfig,
   labelFont = DEFAULT_LABEL_FONT,
-  onOpenFontPanel
+  onOpenFontPanel,
+  dxfMeta
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1232,19 +1236,17 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     // 4. POINT TOOL
     if (tool === 'point') {
       const ptName = `측점_${points.length + 1}`;
+      const activeLayer = layers.find(l => l.id === activeLayerId);
+      const inherited = buildPointAttributesWithLayerDefaults(ptName, activeLayer, dxfMeta);
       onAddPoint({
         id: `point-${Date.now()}`,
         name: ptName,
         x: snapRes.effectiveWorld.x,
         y: snapRes.effectiveWorld.y,
         layerId: activeLayerId,
+        ...(inherited.color ? { color: inherited.color } : {}),
         isSurveyNode: false,
-        attributes: {
-          TEXTSTRING: ptName,
-          TEXTHEIGHT: 1,
-          'marker-symbol': 'circle',
-          'marker-size': 'medium'
-        }
+        attributes: inherited.attributes
       });
       return;
     }

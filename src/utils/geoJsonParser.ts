@@ -52,7 +52,14 @@ export function parseGeoJson(
           visible: l.visible !== undefined ? !!l.visible : true,
           locked: l.locked !== undefined ? !!l.locked : false,
           lineWidth: typeof l.lineWidth === 'number' && Number.isFinite(l.lineWidth) && l.lineWidth > 0 ? l.lineWidth : 2,
-          ...(l.isSurveyPointsLayer !== undefined ? { isSurveyPointsLayer: !!l.isSurveyPointsLayer } : {})
+          ...(l.isSurveyPointsLayer !== undefined ? { isSurveyPointsLayer: !!l.isSurveyPointsLayer } : {}),
+          ...(typeof l.dxfAci === 'number' ? { dxfAci: l.dxfAci } : {}),
+          ...(l.dxfLineType ? { dxfLineType: String(l.dxfLineType) } : {}),
+          ...(typeof l.defaultTextHeight === 'number' && l.defaultTextHeight > 0 ? { defaultTextHeight: l.defaultTextHeight } : {}),
+          ...(l.defaultTextStyle ? { defaultTextStyle: String(l.defaultTextStyle) } : {}),
+          ...(typeof l.defaultTextAci === 'number' ? { defaultTextAci: l.defaultTextAci } : {}),
+          ...(l.defaultTextColor ? { defaultTextColor: String(l.defaultTextColor) } : {}),
+          ...(l.defaultEntityLineType ? { defaultEntityLineType: String(l.defaultEntityLineType) } : {})
         };
         layerMap.set(l.name, layerObj);
         layerByIdMap.set(l.id, layerObj);
@@ -318,6 +325,7 @@ export function parseGeoJson(
     texts,
     layers: Array.from(layerMap.values()),
     layerName: json.metadata?.name || json.name || 'GeoJSON 데이터',
+    ...(isOurBackup && json.metadata?.dxfMeta ? { dxfMeta: json.metadata.dxfMeta } : {}),
     bounds: minX !== Infinity ? { minX, minY, maxX, maxY } : undefined
   };
 }

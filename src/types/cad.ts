@@ -81,6 +81,64 @@ export interface CADText {
   attributes?: Record<string, string | number>;
 }
 
+export interface DxfStyleDef {
+  name: string;
+  flags?: number;
+  fixedHeight?: number;
+  widthFactor?: number;
+  obliqueAngle?: number;
+  textGenFlags?: number;
+  lastHeight?: number;
+  fontFile?: string;
+  bigFontFile?: string;
+}
+
+export interface DxfLineTypeDef {
+  name: string;
+  description?: string;
+  patternLength?: number;
+  pattern?: number[];
+}
+
+export interface DxfBlockEntity {
+  type: 'LINE' | 'POLYLINE' | 'CIRCLE' | 'ARC' | 'TEXT';
+  layer?: string;
+  colorIndex?: number;
+  color?: string;
+  lineType?: string;
+  // LINE
+  start?: Point2D;
+  end?: Point2D;
+  // POLYLINE
+  points?: Point2D[];
+  isClosed?: boolean;
+  width?: number;
+  // CIRCLE / ARC
+  center?: Point2D;
+  radius?: number;
+  startAngle?: number; // degrees
+  endAngle?: number;   // degrees
+  // TEXT
+  text?: string;
+  height?: number;
+  rotation?: number;
+  styleName?: string;
+}
+
+export interface DxfBlockDef {
+  name: string;
+  basePoint?: Point2D;
+  entities: DxfBlockEntity[];
+}
+
+export interface DxfDrawingMeta {
+  styles?: DxfStyleDef[];
+  lineTypes?: DxfLineTypeDef[];
+  blocks?: DxfBlockDef[];
+  defaultTextStyle?: string;
+  defaultTextHeight?: number;
+}
+
 export interface CADLayer {
   id: string;
   name: string;
@@ -89,6 +147,14 @@ export interface CADLayer {
   locked: boolean;
   lineWidth: number;
   isSurveyPointsLayer?: boolean;
+  // Preserved DXF CAD properties for round-trip fidelity & new-entity inheritance
+  dxfAci?: number;
+  dxfLineType?: string;
+  defaultTextHeight?: number;
+  defaultTextStyle?: string;
+  defaultTextAci?: number;
+  defaultTextColor?: string;
+  defaultEntityLineType?: string;
 }
 
 export type SnapType = 'node' | 'endpoint' | 'midpoint' | 'intersection' | 'nearest';
@@ -119,6 +185,7 @@ export interface UnifiedCADData {
   layerName: string;
   detectedEncoding?: 'utf-8' | 'euc-kr';
   dbfFields?: string[];
+  dxfMeta?: DxfDrawingMeta;
   bounds?: {
     minX: number;
     minY: number;
@@ -138,6 +205,7 @@ export interface ProjectState {
   polylines: CADPolyline[];
   polygons: CADPolygon[];
   texts: CADText[];
+  dxfMeta?: DxfDrawingMeta;
 }
 
 export interface HistoryStep {

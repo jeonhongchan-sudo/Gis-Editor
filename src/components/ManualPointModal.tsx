@@ -5,13 +5,15 @@
 
 import React, { useState } from 'react';
 import { X, Check, MapPin, Hash, Layers } from 'lucide-react';
-import { CADLayer, CADPoint } from '../types/cad';
+import { CADLayer, CADPoint, DxfDrawingMeta } from '../types/cad';
+import { buildPointAttributesWithLayerDefaults } from '../utils/layerDefaults';
 
 interface ManualPointModalProps {
   onAdd: (point: CADPoint) => void | Promise<void>;
   onClose: () => void;
   activeLayerId: string;
   layers?: CADLayer[];
+  dxfMeta?: DxfDrawingMeta;
   nextPointNumber: number;
 }
 
@@ -20,6 +22,7 @@ export const ManualPointModal: React.FC<ManualPointModalProps> = ({
   onClose, 
   activeLayerId,
   layers = [],
+  dxfMeta,
   nextPointNumber 
 }) => {
   const [name, setName] = useState(`측점_${nextPointNumber}`);
@@ -49,6 +52,8 @@ export const ManualPointModal: React.FC<ManualPointModalProps> = ({
       layers.length > 0 && !layers.some(l => l.id === targetLayerId)
         ? layers[0].id
         : (targetLayerId || activeLayerId || 'layer-0');
+    const chosenLayer = layers.find(l => l.id === chosenLayerId);
+    const inherited = buildPointAttributesWithLayerDefaults(ptName, chosenLayer, dxfMeta);
 
     onAdd({
       id: `point-${Date.now()}`,
@@ -57,13 +62,9 @@ export const ManualPointModal: React.FC<ManualPointModalProps> = ({
       y: numY,
       ...(numZ !== undefined ? { z: numZ } : {}),
       layerId: chosenLayerId,
+      ...(inherited.color ? { color: inherited.color } : {}),
       isSurveyNode: false,
-      attributes: {
-        TEXTSTRING: ptName,
-        TEXTHEIGHT: 1,
-        'marker-symbol': 'circle',
-        'marker-size': 'medium'
-      }
+      attributes: inherited.attributes
     });
     
     onClose();

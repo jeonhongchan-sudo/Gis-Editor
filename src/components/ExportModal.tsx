@@ -15,7 +15,7 @@ import {
   FileText,
   PenTool
 } from 'lucide-react';
-import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText } from '../types/cad';
+import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, DxfDrawingMeta } from '../types/cad';
 import { downloadBlob, downloadTextFile, exportToShapefileZip } from '../utils/shpExporter';
 import { exportToGeoJson } from '../utils/geoJsonExporter';
 import { exportToDxf } from '../utils/dxfExporter';
@@ -28,6 +28,7 @@ interface ExportModalProps {
   polylines: CADPolyline[];
   polygons: CADPolygon[];
   texts: CADText[];
+  dxfMeta?: DxfDrawingMeta;
   defaultSourceCrs?: string;
   onClose: () => void;
 }
@@ -39,6 +40,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   polylines,
   polygons,
   texts,
+  dxfMeta,
   defaultSourceCrs,
   onClose
 }) => {
@@ -96,6 +98,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         polygons,
         texts,
         layers,
+        dxfMeta,
         targetCrs: isWgs84 ? 'EPSG:4326' : undefined,
         sourceCrs: isWgs84 ? sourceCrs : undefined,
         applyLinearZ: false
@@ -126,7 +129,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         polylines,
         polygons,
         texts,
-        layers
+        layers,
+        dxfMeta
       });
       const cleanName = (dxfFileName.trim() || `cad_drawing_${todayStr}`).replace(/\.dxf$/i, '');
       const filename = `${cleanName}.dxf`;
@@ -172,12 +176,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       isProcessingRef.current = true;
       
       const HIDDEN_DXF_CSV_KEYS = new Set([
-        'dxf_type', 'origin', 'handle', 'blockname',
+        'dxf_type', 'origin', 'handle', 'blockname', 'textstyle',
         'rotation', 'txt_halign', 'txt_valign', 'txt_xscale',
+        'txt_oblique', 'txt_gen', 'txt_dx', 'txt_dy',
         'mtext_w', 'mtext_att', 'mtext_dir',
         'blk_sx', 'blk_sy',
         'line_type', 'lt_scale', 'lineweight', 'dxf_aci',
-        'pl_width', 'elevation', 'is_closed',
+        'pl_width', 'pl_bulges', 'elevation', 'is_closed',
         'cir_cx', 'cir_cy', 'cir_r', 'arc_sang', 'arc_eang'
       ]);
 
@@ -384,11 +389,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <PenTool className="w-5 h-5 text-amber-600 dark:text-amber-400" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">AutoCAD 도면 (.DXF)</h3>
                 <span className="text-[10px] bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-full font-bold">
-                  레이어 · 색상 · 각도 유지
+                  원본 스타일 · 레이어 · 색상 유지
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                현재 레이어명, 색상, 선·도형, 측점, 문자 크기 및 회전 각도를 유지하여 CAD용 DXF 파일로 저장합니다.
+                불러온 DXF의 글꼴 스타일, 선종류, 블록, 색상, 문자 크기·회전 각도를 유지하며 신규 측점도 레이어 기준을 따라 R12 DXF로 저장합니다.
               </p>
             </div>
 

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, Point2D } from '../types/cad';
+import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, DxfDrawingMeta, Point2D } from '../types/cad';
 import { transformCoords } from './projections';
 
 interface GeoJsonExportOptions {
@@ -13,6 +13,7 @@ interface GeoJsonExportOptions {
   polygons: CADPolygon[];
   texts: CADText[];
   layers: CADLayer[];
+  dxfMeta?: DxfDrawingMeta;
   targetCrs?: string; // e.g. "EPSG:4326" for WGS84
   sourceCrs?: string; // The TM CRS to convert from
   applyLinearZ?: boolean; // Include Z on linear features when checked (default: false)
@@ -57,6 +58,7 @@ export function exportToGeoJson(options: GeoJsonExportOptions): any {
     polygons = [],
     texts = [],
     layers = [],
+    dxfMeta,
     targetCrs,
     sourceCrs,
     applyLinearZ = false
@@ -401,6 +403,7 @@ export function exportToGeoJson(options: GeoJsonExportOptions): any {
         ...l,
         color: normalizeHexColor(l.color, '#38bdf8')
       })),
+      ...(dxfMeta ? { dxfMeta } : {}),
       crs: 'RAW_TM',
       sourceCrs
     },

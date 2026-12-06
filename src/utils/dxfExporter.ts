@@ -3,7 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, Point2D } from '../types/cad';
+import {
+  CADLayer,
+  CADLine,
+  CADPoint,
+  CADPolygon,
+  CADPolyline,
+  CADText,
+  DxfBlockDef,
+  DxfDrawingMeta,
+  DxfLineTypeDef,
+  DxfStyleDef,
+  Point2D
+} from '../types/cad';
 
 export interface DxfExportOptions {
   points: CADPoint[];
@@ -12,6 +24,7 @@ export interface DxfExportOptions {
   polygons: CADPolygon[];
   texts: CADText[];
   layers: CADLayer[];
+  dxfMeta?: DxfDrawingMeta;
   defaultPointTextHeight?: number;
 }
 
@@ -168,21 +181,19 @@ function findClosestAci(rgb: [number, number, number]): number {
 function resolveDxfAci(colorStr: unknown, explicitAci?: unknown): number {
   const aciCandidate = Number(explicitAci);
   const hasValidAci = Number.isInteger(aciCandidate) && aciCandidate >= 1 && aciCandidate <= 255;
+  if (hasValidAci) return aciCandidate;
 
   const rgb = parseHexToRgb(colorStr);
-  if (!rgb) {
-    return hasValidAci ? aciCandidate : 7;
-  }
-
-  return hasValidAci ? aciCandidate : findClosestAci(rgb);
+  if (!rgb) return 7;
+  return findClosestAci(rgb);
 }
 
-function sanitizeDxfLayerName(rawName: string): string {
+function sanitizeDxfSymbolName(rawName: string, fallback = '0'): string {
   const cleaned = rawName
     .replace(/[<>/\\":;?*|=`,]/g, '_')
     .replace(/[\r\n\t]+/g, ' ')
     .trim();
-  return cleaned || '0';
+  return cleaned || fallback;
 }
 
 function sanitizeDxfText(raw: string): string {
@@ -202,10 +213,78 @@ function normalizeDeg(deg: unknown): number {
   return Number(mod.toFixed(4));
 }
 
+function tryDetectUneditedCircle(
+  pts: Point2D[],
+  attrs?: Record<string, string | number>
+): { cx: number; cy: number; r: number } | null {
+  if (String(attrs?.DXF_TYPE || '').toUpperCase() !== 'CIRCLE') return null;
+  const r = Number(attrs?.CIR_R);
+  if (!Number.isFinite(r) || r <= 0 || pts.length < 16) return null;
+
+  const unique =
+    pts.length >= 3 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < 1e-4
+      ? pts.slice(0, -1)
+      : pts;
+  if (unique.length < 16) return null;
+
+  let sumX = 0;
+  let sumY = 0;
+  for (const p of unique) {
+    sumX += p.x;
+    sumY += p.y;
+  }
+  const cx = sumX / unique.length;
+  const cy = sumY / unique.length;
+  const tol = Math.max(0.01, r * 0.01);
+  for (const p of unique) {
+    if (Math.abs(Math.hypot(p.x - cx, p.y - cy) - r) > tol) {
+      return null;
+    }
+  }
+  return { cx, cy, r };
+}
+
+function tryDetectUneditedArc(
+  pts: Point2D[],
+  isClosed: boolean,
+  attrs?: Record<string, string | number>
+): { cx: number; cy: number; r: number; startAngle: number; endAngle: number } | null {
+  if (isClosed || String(attrs?.DXF_TYPE || '').toUpperCase() !== 'ARC') return null;
+  const origCx = Number(attrs?.CIR_CX);
+  const origCy = Number(attrs?.CIR_CY);
+  const r = Number(attrs?.CIR_R);
+  const sAng = Number(attrs?.ARC_SANG);
+  const eAng = Number(attrs?.ARC_EANG);
+  if (!Number.isFinite(origCx) || !Number.isFinite(origCy) || !Number.isFinite(r) || r <= 0) return null;
+  if (!Number.isFinite(sAng) || !Number.isFinite(eAng) || pts.length < 8) return null;
+
+  const sRad = (sAng * Math.PI) / 180;
+  const eRad = (eAng * Math.PI) / 180;
+  const expectedStart = { x: origCx + Math.cos(sRad) * r, y: origCy + Math.sin(sRad) * r };
+  const expectedEnd = { x: origCx + Math.cos(eRad) * r, y: origCy + Math.sin(eRad) * r };
+
+  const dx = pts[0].x - expectedStart.x;
+  const dy = pts[0].y - expectedStart.y;
+  const endShiftErr = Math.hypot(
+    pts[pts.length - 1].x - (expectedEnd.x + dx),
+    pts[pts.length - 1].y - (expectedEnd.y + dy)
+  );
+  if (endShiftErr > Math.max(0.02, r * 0.01)) return null;
+
+  const cx = origCx + dx;
+  const cy = origCy + dy;
+  const tol = Math.max(0.02, r * 0.01);
+  for (const p of pts) {
+    if (Math.abs(Math.hypot(p.x - cx, p.y - cy) - r) > tol) return null;
+  }
+  return { cx, cy, r, startAngle: normalizeDeg(sAng), endAngle: normalizeDeg(eAng) };
+}
+
 /**
  * Generates an AutoCAD R12 (AC1009, ANSI_949 / EUC-KR) strictly 2D (Z = 0.0) ASCII DXF
- * compatible with AutoCAD Map 2000 through AutoCAD 2021+, preserving layers, ACI colors,
- * rotation angles, text heights, closed polylines, and coordinate TEXT labels without POINT markers.
+ * compatible with AutoCAD Map 2000 through AutoCAD 2021+ and DWG FastView.
+ * Preserves original DXF STYLEs (fonts/widths), LTYPEs, BLOCKs/INSERTs, TEXT alignments/heights/rotations,
+ * ACI colors, polyline widths/bulges, and native CIRCLE/ARC entities on round-trip.
  */
 export function exportToDxf(options: DxfExportOptions): string {
   const {
@@ -215,6 +294,7 @@ export function exportToDxf(options: DxfExportOptions): string {
     polygons = [],
     texts = [],
     layers = [],
+    dxfMeta,
     defaultPointTextHeight = 1
   } = options;
 
@@ -223,35 +303,127 @@ export function exportToDxf(options: DxfExportOptions): string {
     linesOut.push(String(code), String(value));
   };
 
-  // 1. Build sanitized, deduplicated Layer Table mapping from internal layerId -> DXF Layer Name
+  // 1. Build LTYPE Table (always includes CONTINUOUS first)
+  const ltypeMap = new Map<string, DxfLineTypeDef>();
+  const ltypeUpperToExact = new Map<string, string>();
+
+  const registerLtype = (lt: DxfLineTypeDef) => {
+    const clean = sanitizeDxfSymbolName(lt.name, 'CONTINUOUS');
+    const upper = clean.toUpperCase();
+    if (upper === 'BYLAYER' || upper === 'BYBLOCK') return;
+    if (!ltypeUpperToExact.has(upper)) {
+      ltypeUpperToExact.set(upper, clean);
+      ltypeMap.set(clean, { ...lt, name: clean });
+    }
+  };
+
+  registerLtype({ name: 'CONTINUOUS', description: 'Solid line', patternLength: 0, pattern: [] });
+  (dxfMeta?.lineTypes || []).forEach(registerLtype);
+
+  const ensureEntityLtype = (rawName?: unknown): string | undefined => {
+    if (typeof rawName !== 'string') return undefined;
+    const trimmed = rawName.trim();
+    if (!trimmed) return undefined;
+    const upper = trimmed.toUpperCase();
+    if (upper === 'BYLAYER' || upper === 'BYBLOCK') return undefined;
+    const existing = ltypeUpperToExact.get(upper);
+    if (existing) return existing;
+    const clean = sanitizeDxfSymbolName(trimmed, 'CONTINUOUS');
+    registerLtype({
+      name: clean,
+      description: clean,
+      patternLength: upper === 'CONTINUOUS' ? 0 : 1.0,
+      pattern: upper === 'CONTINUOUS' ? [] : [0.6, -0.4]
+    });
+    return ltypeUpperToExact.get(clean.toUpperCase()) || 'CONTINUOUS';
+  };
+
+  const resolveLayerLtype = (rawName?: string): string => {
+    return ensureEntityLtype(rawName) || 'CONTINUOUS';
+  };
+
+  // 2. Build STYLE Table (always includes STANDARD first)
+  const styleMap = new Map<string, DxfStyleDef>();
+  const styleUpperToExact = new Map<string, string>();
+
+  const registerStyle = (st: DxfStyleDef) => {
+    const clean = sanitizeDxfSymbolName(st.name, 'STANDARD');
+    const upper = clean.toUpperCase();
+    if (!styleUpperToExact.has(upper)) {
+      styleUpperToExact.set(upper, clean);
+      styleMap.set(clean, { ...st, name: clean });
+    }
+  };
+
+  const importedStandard = (dxfMeta?.styles || []).find(s => s?.name?.trim().toUpperCase() === 'STANDARD');
+  registerStyle(
+    importedStandard || {
+      name: 'STANDARD',
+      flags: 0,
+      fixedHeight: 0,
+      widthFactor: 1,
+      obliqueAngle: 0,
+      textGenFlags: 0,
+      lastHeight: 1,
+      fontFile: 'txt',
+      bigFontFile: ''
+    }
+  );
+  (dxfMeta?.styles || []).forEach(registerStyle);
+
+  const ensureStyleName = (rawStyle?: unknown): string => {
+    if (typeof rawStyle !== 'string' || !rawStyle.trim()) return styleUpperToExact.get('STANDARD') || 'STANDARD';
+    const clean = sanitizeDxfSymbolName(rawStyle, 'STANDARD');
+    const existing = styleUpperToExact.get(clean.toUpperCase());
+    if (existing) return existing;
+    registerStyle({
+      name: clean,
+      flags: 0,
+      fixedHeight: 0,
+      widthFactor: 1,
+      obliqueAngle: 0,
+      textGenFlags: 0,
+      lastHeight: 1,
+      fontFile: 'txt',
+      bigFontFile: ''
+    });
+    return styleUpperToExact.get(clean.toUpperCase()) || 'STANDARD';
+  };
+
+  // 3. Build Layer Table mapping from internal layerId -> DXF Layer Name
+  const layerById = new Map(layers.map(l => [l.id, l]));
   const layerIdToDxfName = new Map<string, string>();
   const dxfLayerMap = new Map<string, {
     name: string;
     aci: number;
     visible: boolean;
     locked: boolean;
+    lineType: string;
   }>();
   const usedLowerNames = new Set<string>();
 
-  // Guarantee layer '0' exists first
   usedLowerNames.add('0');
   dxfLayerMap.set('0', {
     name: '0',
     aci: 7,
     visible: true,
-    locked: false
+    locked: false,
+    lineType: 'CONTINUOUS'
   });
 
   layers.forEach(lay => {
     if (!lay) return;
-    const baseClean = sanitizeDxfLayerName(lay.name || lay.id.replace(/^layer-/, '') || '0');
+    if (lay.defaultTextStyle) ensureStyleName(lay.defaultTextStyle);
+    const layerLt = resolveLayerLtype(lay.dxfLineType);
+    const baseClean = sanitizeDxfSymbolName(lay.name || lay.id.replace(/^layer-/, '') || '0', '0');
     if (baseClean === '0') {
       layerIdToDxfName.set(lay.id, '0');
       dxfLayerMap.set('0', {
         name: '0',
-        aci: resolveDxfAci(lay.color),
+        aci: resolveDxfAci(lay.color, lay.dxfAci),
         visible: lay.visible !== false,
-        locked: !!lay.locked
+        locked: !!lay.locked,
+        lineType: layerLt
       });
       return;
     }
@@ -266,39 +438,86 @@ export function exportToDxf(options: DxfExportOptions): string {
     layerIdToDxfName.set(lay.id, finalName);
     dxfLayerMap.set(finalName, {
       name: finalName,
-      aci: resolveDxfAci(lay.color),
+      aci: resolveDxfAci(lay.color, lay.dxfAci),
       visible: lay.visible !== false,
-      locked: !!lay.locked
+      locked: !!lay.locked,
+      lineType: layerLt
     });
   });
 
-  const resolveLayerName = (layerId: string): string => {
-    const mapped = layerIdToDxfName.get(layerId);
+  const resolveLayerName = (layerIdOrName: string): string => {
+    const mapped = layerIdToDxfName.get(layerIdOrName);
     if (mapped) return mapped;
-    const rawFallback = sanitizeDxfLayerName(layerId ? layerId.replace(/^layer-/, '') : '0');
+    const rawFallback = sanitizeDxfSymbolName(layerIdOrName ? layerIdOrName.replace(/^layer-/, '') : '0', '0');
     if (!dxfLayerMap.has(rawFallback)) {
-      if (!usedLowerNames.has(rawFallback.toLowerCase())) {
-        usedLowerNames.add(rawFallback.toLowerCase());
-        dxfLayerMap.set(rawFallback, {
-          name: rawFallback,
-          aci: 7,
-          visible: true,
-          locked: false
-        });
+      const existingLower = Array.from(dxfLayerMap.keys()).find(k => k.toLowerCase() === rawFallback.toLowerCase());
+      if (existingLower) {
+        layerIdToDxfName.set(layerIdOrName, existingLower);
+        return existingLower;
       }
+      usedLowerNames.add(rawFallback.toLowerCase());
+      dxfLayerMap.set(rawFallback, {
+        name: rawFallback,
+        aci: 7,
+        visible: true,
+        locked: false,
+        lineType: 'CONTINUOUS'
+      });
     }
-    layerIdToDxfName.set(layerId, rawFallback);
+    layerIdToDxfName.set(layerIdOrName, rawFallback);
     return rawFallback;
   };
 
-  // Pre-scan all entity layerIds so every entity references a declared LAYER record
-  points.forEach(p => p && resolveLayerName(p.layerId));
-  lines.forEach(l => l && resolveLayerName(l.layerId));
-  polylines.forEach(pl => pl && resolveLayerName(pl.layerId));
-  polygons.forEach(pg => pg && resolveLayerName(pg.layerId));
-  texts.forEach(t => t && resolveLayerName(t.layerId));
+  // Pre-scan entities & referenced blocks so all LAYERS, LTYPEs, STYLEs are declared in TABLES
+  const blockByName = new Map<string, DxfBlockDef>();
+  (dxfMeta?.blocks || []).forEach(b => {
+    if (b?.name) blockByName.set(b.name, b);
+  });
+  const referencedBlocks: DxfBlockDef[] = [];
+  const referencedBlockSet = new Set<string>();
 
-  // 2. Compute 2D Extents (strictly Z = 0.0)
+  points.forEach(p => {
+    if (!p) return;
+    resolveLayerName(p.layerId);
+    if (p.attributes?.TEXTSTYLE) ensureStyleName(p.attributes.TEXTSTYLE);
+    if (p.attributes?.origin === 'INSERT' && p.attributes?.blockName) {
+      const bName = String(p.attributes.blockName);
+      const blk = blockByName.get(bName);
+      if (blk && !referencedBlockSet.has(bName)) {
+        referencedBlockSet.add(bName);
+        referencedBlocks.push(blk);
+      }
+    }
+  });
+  lines.forEach(l => {
+    if (!l) return;
+    resolveLayerName(l.layerId);
+    ensureEntityLtype(l.attributes?.LINE_TYPE);
+  });
+  polylines.forEach(pl => {
+    if (!pl) return;
+    resolveLayerName(pl.layerId);
+    ensureEntityLtype(pl.attributes?.LINE_TYPE);
+  });
+  polygons.forEach(pg => {
+    if (!pg) return;
+    resolveLayerName(pg.layerId);
+    ensureEntityLtype(pg.attributes?.LINE_TYPE);
+  });
+  texts.forEach(t => {
+    if (!t) return;
+    resolveLayerName(t.layerId);
+    if (t.attributes?.TEXTSTYLE) ensureStyleName(t.attributes.TEXTSTYLE);
+  });
+  referencedBlocks.forEach(blk => {
+    blk.entities.forEach(be => {
+      if (be.layer) resolveLayerName(be.layer);
+      if (be.lineType) ensureEntityLtype(be.lineType);
+      if (be.styleName) ensureStyleName(be.styleName);
+    });
+  });
+
+  // 4. Compute 2D Extents (strictly Z = 0.0)
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const expandBounds = (p: Point2D) => {
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
@@ -326,15 +545,24 @@ export function exportToDxf(options: DxfExportOptions): string {
   const centerY = (minY + maxY) / 2;
   const spanX = Math.max(1, maxX - minX);
   const spanY = Math.max(1, maxY - minY);
-  // Ensure drawing fits both wide PC monitors and narrow portrait mobile screens (e.g. DWG FastView)
   const viewHeight = Math.max(10, spanY * 1.2, spanX * 1.6);
 
   const emitColor = (overrideColorStr?: unknown, explicitAci?: unknown) => {
-    const hasCustomHex = typeof overrideColorStr === 'string' && overrideColorStr.trim() !== '';
     const aciNum = Number(explicitAci);
+    if (aciNum === 0 || aciNum === 256) return;
+    const hasCustomHex = typeof overrideColorStr === 'string' && overrideColorStr.trim() !== '';
     const hasCustomAci = Number.isInteger(aciNum) && aciNum > 0 && aciNum < 256;
     if (hasCustomHex || hasCustomAci) {
       push(62, resolveDxfAci(overrideColorStr, explicitAci));
+    }
+  };
+
+  const emitLineTypeAndScale = (attrs?: Record<string, string | number>) => {
+    const lt = ensureEntityLtype(attrs?.LINE_TYPE);
+    if (lt) push(6, lt);
+    const ltScale = Number(attrs?.LT_SCALE);
+    if (Number.isFinite(ltScale) && ltScale > 0 && Math.abs(ltScale - 1) > 1e-6) {
+      push(48, fmtNum(ltScale));
     }
   };
 
@@ -346,22 +574,58 @@ export function exportToDxf(options: DxfExportOptions): string {
     rotationDeg: number,
     layerName: string,
     overrideColorStr?: unknown,
-    explicitAci?: unknown
+    attrs?: Record<string, string | number>,
+    layerObj?: CADLayer
   ) => {
     const cleanText = sanitizeDxfText(content);
     if (!cleanText || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const safeH = Number.isFinite(height) && height > 0 ? height : 1;
     const safeRot = normalizeDeg(rotationDeg);
+    const styleName = ensureStyleName(
+      attrs?.TEXTSTYLE || layerObj?.defaultTextStyle || dxfMeta?.defaultTextStyle
+    );
+
+    const halign = Number(attrs?.TXT_HALIGN ?? 0);
+    const valign = Number(attrs?.TXT_VALIGN ?? 0);
+    const hasAlign =
+      (Number.isInteger(halign) && halign !== 0) ||
+      (Number.isInteger(valign) && valign !== 0);
+
+    const dx = Number(attrs?.TXT_DX ?? 0);
+    const dy = Number(attrs?.TXT_DY ?? 0);
+    const p1x = hasAlign && Number.isFinite(dx) ? x + dx : x;
+    const p1y = hasAlign && Number.isFinite(dy) ? y + dy : y;
+
+    const xScale = Number(attrs?.TXT_XSCALE);
+    const oblique = Number(attrs?.TXT_OBLIQUE);
+    const genFlags = Number(attrs?.TXT_GEN);
+
     push(0, 'TEXT');
     push(8, layerName);
-    emitColor(overrideColorStr, explicitAci);
-    push(10, fmtNum(x));
-    push(20, fmtNum(y));
+    emitColor(overrideColorStr, attrs?.DXF_ACI);
+    push(10, fmtNum(p1x));
+    push(20, fmtNum(p1y));
     push(30, '0.0');
     push(40, fmtNum(safeH));
     push(1, cleanText);
     if (safeRot !== 0) push(50, fmtNum(safeRot));
-    push(7, 'STANDARD');
+    if (Number.isFinite(xScale) && xScale > 0 && Math.abs(xScale - 1) > 1e-4) {
+      push(41, fmtNum(xScale));
+    }
+    if (Number.isFinite(oblique) && Math.abs(oblique) > 1e-4) {
+      push(51, fmtNum(oblique));
+    }
+    push(7, styleName);
+    if (Number.isInteger(genFlags) && genFlags !== 0) {
+      push(71, genFlags);
+    }
+    if (hasAlign) {
+      if (Number.isInteger(halign) && halign !== 0) push(72, halign);
+      if (Number.isInteger(valign) && valign !== 0) push(73, valign);
+      push(11, fmtNum(x));
+      push(21, fmtNum(y));
+      push(31, '0.0');
+    }
   };
 
   const emitPolyline = (
@@ -374,6 +638,38 @@ export function exportToDxf(options: DxfExportOptions): string {
     if (!Array.isArray(rawPts) || rawPts.length < 2) return;
     const validPts = rawPts.filter(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
     if (validPts.length < 2) return;
+
+    const layerName = resolveLayerName(layerId);
+
+    // Emit native CIRCLE / ARC if entity geometry was not edited/broken
+    const nativeCircle = tryDetectUneditedCircle(validPts, attrs);
+    if (nativeCircle) {
+      push(0, 'CIRCLE');
+      push(8, layerName);
+      emitLineTypeAndScale(attrs);
+      emitColor(overrideColor, attrs?.DXF_ACI);
+      push(10, fmtNum(nativeCircle.cx));
+      push(20, fmtNum(nativeCircle.cy));
+      push(30, '0.0');
+      push(40, fmtNum(nativeCircle.r));
+      return;
+    }
+
+    const nativeArc = tryDetectUneditedArc(validPts, isClosed, attrs);
+    if (nativeArc) {
+      push(0, 'ARC');
+      push(8, layerName);
+      emitLineTypeAndScale(attrs);
+      emitColor(overrideColor, attrs?.DXF_ACI);
+      push(10, fmtNum(nativeArc.cx));
+      push(20, fmtNum(nativeArc.cy));
+      push(30, '0.0');
+      push(40, fmtNum(nativeArc.r));
+      push(50, fmtNum(nativeArc.startAngle));
+      push(51, fmtNum(nativeArc.endAngle));
+      return;
+    }
+
     const pts = [...validPts];
     if (isClosed && pts.length >= 3) {
       const first = pts[0];
@@ -381,10 +677,16 @@ export function exportToDxf(options: DxfExportOptions): string {
       if (Math.hypot(first.x - last.x, first.y - last.y) < 1e-6) pts.pop();
     }
     if (pts.length < 2) return;
-    const layerName = resolveLayerName(layerId);
+
+    const parsedBulges = typeof attrs?.PL_BULGES === 'string' && attrs.PL_BULGES.trim()
+      ? attrs.PL_BULGES.split(',').map(v => Number(v))
+      : null;
+    const useBulges = parsedBulges !== null && parsedBulges.length === pts.length && parsedBulges.every(Number.isFinite);
+
     const plWidth = Number(attrs?.PL_WIDTH);
     push(0, 'POLYLINE');
     push(8, layerName);
+    emitLineTypeAndScale(attrs);
     emitColor(overrideColor, attrs?.DXF_ACI);
     push(66, 1);
     push(10, '0.0');
@@ -395,12 +697,15 @@ export function exportToDxf(options: DxfExportOptions): string {
       push(40, fmtNum(plWidth));
       push(41, fmtNum(plWidth));
     }
-    pts.forEach(pt => {
+    pts.forEach((pt, idx) => {
       push(0, 'VERTEX');
       push(8, layerName);
       push(10, fmtNum(pt.x));
       push(20, fmtNum(pt.y));
       push(30, '0.0');
+      if (useBulges && parsedBulges && Math.abs(parsedBulges[idx]) > 1e-6) {
+        push(42, fmtNum(parsedBulges[idx]));
+      }
     });
     push(0, 'SEQEND');
     push(8, layerName);
@@ -434,7 +739,10 @@ export function exportToDxf(options: DxfExportOptions): string {
   push(0, 'ENDSEC');
 
   // ================= SECTION 2: TABLES =================
+  const ltypeList = Array.from(ltypeMap.values());
   const layerList = Array.from(dxfLayerMap.values());
+  const styleList = Array.from(styleMap.values());
+
   push(0, 'SECTION');
   push(2, 'TABLES');
 
@@ -470,18 +778,30 @@ export function exportToDxf(options: DxfExportOptions): string {
   push(78, 0);
   push(0, 'ENDTAB');
 
+  // LTYPE Table
   push(0, 'TABLE');
   push(2, 'LTYPE');
-  push(70, 1);
-  push(0, 'LTYPE');
-  push(2, 'CONTINUOUS');
-  push(70, 0);
-  push(3, 'Solid line');
-  push(72, 65);
-  push(73, 0);
-  push(40, '0.0');
+  push(70, ltypeList.length);
+  ltypeList.forEach(lt => {
+    const pattern = Array.isArray(lt.pattern) ? lt.pattern.filter(Number.isFinite) : [];
+    const totalLen =
+      typeof lt.patternLength === 'number' && Number.isFinite(lt.patternLength)
+        ? lt.patternLength
+        : pattern.reduce((acc, v) => acc + Math.abs(v), 0);
+    push(0, 'LTYPE');
+    push(2, lt.name);
+    push(70, 0);
+    push(3, sanitizeDxfText(lt.description || ''));
+    push(72, 65);
+    push(73, pattern.length);
+    push(40, fmtNum(totalLen));
+    pattern.forEach(elem => {
+      push(49, fmtNum(elem));
+    });
+  });
   push(0, 'ENDTAB');
 
+  // LAYER Table
   push(0, 'TABLE');
   push(2, 'LAYER');
   push(70, layerList.length);
@@ -490,29 +810,113 @@ export function exportToDxf(options: DxfExportOptions): string {
     push(2, lay.name);
     push(70, lay.locked ? 4 : 0);
     push(62, lay.visible ? lay.aci : -lay.aci);
-    push(6, 'CONTINUOUS');
+    push(6, lay.lineType);
   });
   push(0, 'ENDTAB');
 
+  // STYLE Table
   push(0, 'TABLE');
   push(2, 'STYLE');
-  push(70, 1);
-  push(0, 'STYLE');
-  push(2, 'STANDARD');
-  push(70, 0);
-  push(40, '0.0');
-  push(41, '1.0');
-  push(50, '0.0');
-  push(71, 0);
-  push(42, '1.0');
-  push(3, 'txt');
-  push(4, '');
+  push(70, styleList.length);
+  styleList.forEach(st => {
+    const safeFlags = typeof st.flags === 'number' && Number.isFinite(st.flags) ? (st.flags & ~1) : 0;
+    const fixedH = typeof st.fixedHeight === 'number' && Number.isFinite(st.fixedHeight) ? st.fixedHeight : 0;
+    const widthF = typeof st.widthFactor === 'number' && Number.isFinite(st.widthFactor) && st.widthFactor > 0 ? st.widthFactor : 1;
+    const oblique = typeof st.obliqueAngle === 'number' && Number.isFinite(st.obliqueAngle) ? st.obliqueAngle : 0;
+    const genFlags = typeof st.textGenFlags === 'number' && Number.isFinite(st.textGenFlags) ? st.textGenFlags : 0;
+    const lastH = typeof st.lastHeight === 'number' && Number.isFinite(st.lastHeight) && st.lastHeight > 0 ? st.lastHeight : 1;
+    push(0, 'STYLE');
+    push(2, st.name);
+    push(70, safeFlags);
+    push(40, fmtNum(fixedH));
+    push(41, fmtNum(widthF));
+    push(50, fmtNum(oblique));
+    push(71, genFlags);
+    push(42, fmtNum(lastH));
+    push(3, st.fontFile || 'txt');
+    push(4, st.bigFontFile || '');
+  });
   push(0, 'ENDTAB');
   push(0, 'ENDSEC');
 
   // ================= SECTION 3: BLOCKS =================
   push(0, 'SECTION');
   push(2, 'BLOCKS');
+  referencedBlocks.forEach(blk => {
+    const bx = blk.basePoint?.x ?? 0;
+    const by = blk.basePoint?.y ?? 0;
+    push(0, 'BLOCK');
+    push(8, '0');
+    push(2, blk.name);
+    push(70, 0);
+    push(10, fmtNum(bx));
+    push(20, fmtNum(by));
+    push(30, '0.0');
+    push(3, blk.name);
+    blk.entities.forEach(be => {
+      const bLayer = be.layer ? resolveLayerName(be.layer) : '0';
+      const bLt = ensureEntityLtype(be.lineType);
+      if (be.type === 'LINE' && be.start && be.end) {
+        push(0, 'LINE');
+        push(8, bLayer);
+        if (bLt) push(6, bLt);
+        emitColor(be.color, be.colorIndex);
+        push(10, fmtNum(be.start.x)); push(20, fmtNum(be.start.y)); push(30, '0.0');
+        push(11, fmtNum(be.end.x)); push(21, fmtNum(be.end.y)); push(31, '0.0');
+      } else if (be.type === 'POLYLINE' && be.points && be.points.length >= 2) {
+        push(0, 'POLYLINE');
+        push(8, bLayer);
+        if (bLt) push(6, bLt);
+        emitColor(be.color, be.colorIndex);
+        push(66, 1);
+        push(10, '0.0'); push(20, '0.0'); push(30, '0.0');
+        push(70, be.isClosed ? 1 : 0);
+        if (be.width && be.width > 0) {
+          push(40, fmtNum(be.width));
+          push(41, fmtNum(be.width));
+        }
+        be.points.forEach(vp => {
+          push(0, 'VERTEX');
+          push(8, bLayer);
+          push(10, fmtNum(vp.x)); push(20, fmtNum(vp.y)); push(30, '0.0');
+        });
+        push(0, 'SEQEND');
+        push(8, bLayer);
+      } else if (be.type === 'CIRCLE' && be.center && be.radius && be.radius > 0) {
+        push(0, 'CIRCLE');
+        push(8, bLayer);
+        if (bLt) push(6, bLt);
+        emitColor(be.color, be.colorIndex);
+        push(10, fmtNum(be.center.x)); push(20, fmtNum(be.center.y)); push(30, '0.0');
+        push(40, fmtNum(be.radius));
+      } else if (be.type === 'ARC' && be.center && be.radius && be.radius > 0) {
+        push(0, 'ARC');
+        push(8, bLayer);
+        if (bLt) push(6, bLt);
+        emitColor(be.color, be.colorIndex);
+        push(10, fmtNum(be.center.x)); push(20, fmtNum(be.center.y)); push(30, '0.0');
+        push(40, fmtNum(be.radius));
+        push(50, fmtNum(be.startAngle ?? 0));
+        push(51, fmtNum(be.endAngle ?? 360));
+      } else if (be.type === 'TEXT' && be.center && be.text) {
+        emitText(
+          be.center.x,
+          be.center.y,
+          be.text,
+          be.height ?? 1,
+          be.rotation ?? 0,
+          bLayer,
+          be.color,
+          {
+            ...(be.colorIndex !== undefined ? { DXF_ACI: be.colorIndex } : {}),
+            ...(be.styleName ? { TEXTSTYLE: be.styleName } : {})
+          }
+        );
+      }
+    });
+    push(0, 'ENDBLK');
+    push(8, '0');
+  });
   push(0, 'ENDSEC');
 
   // ================= SECTION 4: ENTITIES =================
@@ -524,6 +928,7 @@ export function exportToDxf(options: DxfExportOptions): string {
     if (!Number.isFinite(l.start.x) || !Number.isFinite(l.start.y) || !Number.isFinite(l.end.x) || !Number.isFinite(l.end.y)) return;
     push(0, 'LINE');
     push(8, resolveLayerName(l.layerId));
+    emitLineTypeAndScale(l.attributes);
     emitColor(l.color, l.attributes?.DXF_ACI);
     push(10, fmtNum(l.start.x)); push(20, fmtNum(l.start.y)); push(30, '0.0');
     push(11, fmtNum(l.end.x)); push(21, fmtNum(l.end.y)); push(31, '0.0');
@@ -534,20 +939,59 @@ export function exportToDxf(options: DxfExportOptions): string {
 
   points.forEach(pt => {
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    const layerObj = layerById.get(pt.layerId);
     const layerName = resolveLayerName(pt.layerId);
     const attrs = pt.attributes || {};
+
+    // Preserve imported INSERT block entities cleanly when block definition exists
+    if (attrs.origin === 'INSERT' && attrs.blockName && blockByName.has(String(attrs.blockName))) {
+      const bName = String(attrs.blockName);
+      const sx = Number(attrs.BLK_SX);
+      const sy = Number(attrs.BLK_SY);
+      const rot = normalizeDeg(attrs.ROTATION ?? 0);
+      push(0, 'INSERT');
+      push(8, layerName);
+      emitColor(pt.color, attrs.DXF_ACI);
+      push(2, bName);
+      push(10, fmtNum(pt.x));
+      push(20, fmtNum(pt.y));
+      push(30, '0.0');
+      if (Number.isFinite(sx) && Math.abs(sx - 1) > 1e-4) push(41, fmtNum(sx));
+      if (Number.isFinite(sy) && Math.abs(sy - 1) > 1e-4) push(42, fmtNum(sy));
+      if (rot !== 0) push(50, fmtNum(rot));
+      return;
+    }
+
     const labelStr = String(attrs.TEXTSTRING ?? attrs.textstring ?? pt.name ?? '').trim();
     if (!labelStr) return;
     const rawH = Number(attrs.TEXTHEIGHT ?? attrs.textheight ?? attrs.HEIGHT ?? attrs.height);
-    const textHeight = Number.isFinite(rawH) && rawH > 0 ? rawH : defaultPointTextHeight;
+    const textHeight =
+      Number.isFinite(rawH) && rawH > 0
+        ? rawH
+        : (layerObj?.defaultTextHeight && layerObj.defaultTextHeight > 0
+            ? layerObj.defaultTextHeight
+            : (dxfMeta?.defaultTextHeight && dxfMeta.defaultTextHeight > 0
+                ? dxfMeta.defaultTextHeight
+                : defaultPointTextHeight));
     const rotationDeg = normalizeDeg(attrs.ROTATION ?? attrs.rotation ?? 0);
 
-    emitText(pt.x, pt.y, labelStr, textHeight, rotationDeg, layerName, pt.color, attrs.DXF_ACI);
+    emitText(pt.x, pt.y, labelStr, textHeight, rotationDeg, layerName, pt.color, attrs, layerObj);
   });
 
   texts.forEach(t => {
     if (!t) return;
-    emitText(t.x, t.y, t.text, t.height, t.rotation ?? 0, resolveLayerName(t.layerId), t.color, t.attributes?.DXF_ACI);
+    const layerObj = layerById.get(t.layerId);
+    emitText(
+      t.x,
+      t.y,
+      t.text,
+      t.height,
+      t.rotation ?? 0,
+      resolveLayerName(t.layerId),
+      t.color,
+      t.attributes,
+      layerObj
+    );
   });
 
   push(0, 'ENDSEC');

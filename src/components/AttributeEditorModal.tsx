@@ -69,12 +69,13 @@ const POINT_STYLE_KEYS_LOWER = new Set([
 ]);
 
 const HIDDEN_DXF_META_KEYS_LOWER = new Set([
-  'dxf_type', 'origin', 'handle', 'blockname',
+  'dxf_type', 'origin', 'handle', 'blockname', 'textstyle',
   'rotation', 'txt_halign', 'txt_valign', 'txt_xscale',
+  'txt_oblique', 'txt_gen', 'txt_dx', 'txt_dy',
   'mtext_w', 'mtext_att', 'mtext_dir',
   'blk_sx', 'blk_sy',
   'line_type', 'lt_scale', 'lineweight', 'dxf_aci',
-  'pl_width', 'elevation', 'is_closed',
+  'pl_width', 'pl_bulges', 'elevation', 'is_closed',
   'cir_cx', 'cir_cy', 'cir_r', 'arc_sang', 'arc_eang'
 ]);
 
