@@ -126,8 +126,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         polylines,
         polygons,
         texts,
-        layers,
-        includePointLabels: true
+        layers
       });
       const cleanName = (dxfFileName.trim() || `cad_drawing_${todayStr}`).replace(/\.dxf$/i, '');
       const filename = `${cleanName}.dxf`;

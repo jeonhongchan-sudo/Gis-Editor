@@ -121,7 +121,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ onClose, onCreateSampleDat
               <span>5. 성과물 내보내기 (DXF, GeoJSON, SHP, CSV)</span>
             </div>
             <p>
-              • <strong>AutoCAD 도면 (.DXF)</strong>: 현재 레이어명, 색상, 선·닫힌 도형, 측점(이름 라벨 포함), 문자 크기와 회전 각도를 <strong>순수 2D(Z=0)</strong> 도면으로 내보내어 CAD에서 <code>JOIN</code>·<code>TRIM</code> 작업 시 3D 높이 충돌이 발생하지 않습니다. 가장 호환성이 높은 <strong>AutoCAD R12(AC1009 · EUC-KR)</strong> 형식으로 저장되어 구형(Map 2000 등)부터 최신 AutoCAD까지 안정적으로 열립니다. <em>(구형 CAD에서 DXF가 읽기 전용으로 열리면 DWG로 다른 이름 저장 후 편집하세요.)</em>
+              • <strong>AutoCAD 도면 (.DXF)</strong>: 현재 레이어명, 색상, 선·닫힌 도형, 문자(측점 좌표에 <code>TEXT</code>로 배치, 점·원·십자 심볼 없음), 문자 크기와 회전 각도를 <strong>순수 2D(Z=0)</strong> 도면으로 내보내어 CAD에서 <code>JOIN</code>·<code>TRIM</code> 작업 시 3D 높이 충돌이 발생하지 않습니다. 가장 호환성이 높은 <strong>AutoCAD R12(AC1009 · EUC-KR)</strong> 형식으로 저장되어 구형(Map 2000 등)부터 최신 AutoCAD·DWG FastView까지 열자마자 도면이 바로 보입니다. <em>(구형 CAD에서 DXF가 읽기 전용으로 열리면 DWG로 다른 이름 저장 후 편집하세요.)</em>
             </p>
             <p>
               • <strong>SHP / GeoJSON</strong>: QGIS·AutoCAD Map 등과 호환되는 표준 포맷 및 기기 간 백업용 포맷입니다. SHP 도형은 <strong>순수 2D(X, Y)</strong> 로 유지되며, Z값과 모든 OD 속성 데이터는 DBF 속성 테이블에 별도 보관됩니다.

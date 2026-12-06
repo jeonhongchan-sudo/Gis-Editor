@@ -12,7 +12,6 @@ export interface DxfExportOptions {
   polygons: CADPolygon[];
   texts: CADText[];
   layers: CADLayer[];
-  includePointLabels?: boolean; // Export survey point names as TEXT alongside POINT (default: true)
   defaultPointTextHeight?: number;
 }
 
@@ -203,17 +202,10 @@ function normalizeDeg(deg: unknown): number {
   return Number(mod.toFixed(4));
 }
 
-function isPureDxfTextPoint(pt: CADPoint): boolean {
-  const attrs = pt.attributes || {};
-  const origin = String(attrs.origin || '').toUpperCase();
-  const dxfType = String(attrs.DXF_TYPE || '').toUpperCase();
-  return origin === 'TEXT' || origin === 'MTEXT' || dxfType === 'TEXT' || dxfType === 'MTEXT';
-}
-
 /**
  * Generates an AutoCAD R12 (AC1009, ANSI_949 / EUC-KR) strictly 2D (Z = 0.0) ASCII DXF
  * compatible with AutoCAD Map 2000 through AutoCAD 2021+, preserving layers, ACI colors,
- * rotation angles, text heights, closed polylines, points, and survey labels.
+ * rotation angles, text heights, closed polylines, and coordinate TEXT labels without POINT markers.
  */
 export function exportToDxf(options: DxfExportOptions): string {
   const {
@@ -223,7 +215,6 @@ export function exportToDxf(options: DxfExportOptions): string {
     polygons = [],
     texts = [],
     layers = [],
-    includePointLabels = true,
     defaultPointTextHeight = 1
   } = options;
 
@@ -437,7 +428,7 @@ export function exportToDxf(options: DxfExportOptions): string {
   push(9, '$VIEWSIZE');
   push(40, fmtNum(viewHeight));
   push(9, '$PDMODE');
-  push(70, 34);
+  push(70, 0);
   push(9, '$PDSIZE');
   push(40, '0.0');
   push(0, 'ENDSEC');
@@ -546,23 +537,12 @@ export function exportToDxf(options: DxfExportOptions): string {
     const layerName = resolveLayerName(pt.layerId);
     const attrs = pt.attributes || {};
     const labelStr = String(attrs.TEXTSTRING ?? attrs.textstring ?? pt.name ?? '').trim();
+    if (!labelStr) return;
     const rawH = Number(attrs.TEXTHEIGHT ?? attrs.textheight ?? attrs.HEIGHT ?? attrs.height);
     const textHeight = Number.isFinite(rawH) && rawH > 0 ? rawH : defaultPointTextHeight;
     const rotationDeg = normalizeDeg(attrs.ROTATION ?? attrs.rotation ?? 0);
 
-    if (isPureDxfTextPoint(pt)) {
-      emitText(pt.x, pt.y, labelStr, textHeight, rotationDeg, layerName, pt.color, attrs.DXF_ACI);
-      return;
-    }
-
-    push(0, 'POINT');
-    push(8, layerName);
-    emitColor(pt.color, attrs.DXF_ACI);
-    push(10, fmtNum(pt.x)); push(20, fmtNum(pt.y)); push(30, '0.0');
-
-    if (includePointLabels && labelStr) {
-      emitText(pt.x + textHeight * 0.4, pt.y, labelStr, textHeight, rotationDeg, layerName, pt.color, attrs.DXF_ACI);
-    }
+    emitText(pt.x, pt.y, labelStr, textHeight, rotationDeg, layerName, pt.color, attrs.DXF_ACI);
   });
 
   texts.forEach(t => {
