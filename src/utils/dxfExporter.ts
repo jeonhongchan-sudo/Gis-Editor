@@ -331,6 +331,13 @@ export function exportToDxf(options: DxfExportOptions): string {
     minX = 0; minY = 0; maxX = 100; maxY = 100;
   }
 
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(1, maxY - minY);
+  // Ensure drawing fits both wide PC monitors and narrow portrait mobile screens (e.g. DWG FastView)
+  const viewHeight = Math.max(10, spanY * 1.2, spanX * 1.6);
+
   const emitColor = (overrideColorStr?: unknown, explicitAci?: unknown) => {
     const hasCustomHex = typeof overrideColorStr === 'string' && overrideColorStr.trim() !== '';
     const aciNum = Number(explicitAci);
@@ -425,6 +432,10 @@ export function exportToDxf(options: DxfExportOptions): string {
   push(10, fmtNum(minX)); push(20, fmtNum(minY));
   push(9, '$LIMMAX');
   push(10, fmtNum(maxX)); push(20, fmtNum(maxY));
+  push(9, '$VIEWCTR');
+  push(10, fmtNum(centerX)); push(20, fmtNum(centerY));
+  push(9, '$VIEWSIZE');
+  push(40, fmtNum(viewHeight));
   push(9, '$PDMODE');
   push(70, 34);
   push(9, '$PDSIZE');
@@ -435,6 +446,38 @@ export function exportToDxf(options: DxfExportOptions): string {
   const layerList = Array.from(dxfLayerMap.values());
   push(0, 'SECTION');
   push(2, 'TABLES');
+
+  // Active Viewport (R12 VPORT without R2000 handles/subclass markers)
+  push(0, 'TABLE');
+  push(2, 'VPORT');
+  push(70, 1);
+  push(0, 'VPORT');
+  push(2, '*ACTIVE');
+  push(70, 0);
+  push(10, '0.0'); push(20, '0.0');
+  push(11, '1.0'); push(21, '1.0');
+  push(12, fmtNum(centerX)); push(22, fmtNum(centerY));
+  push(13, '0.0'); push(23, '0.0');
+  push(14, '10.0'); push(24, '10.0');
+  push(15, '10.0'); push(25, '10.0');
+  push(16, '0.0'); push(26, '0.0'); push(36, '1.0');
+  push(17, '0.0'); push(27, '0.0'); push(37, '0.0');
+  push(40, fmtNum(viewHeight));
+  push(41, '1.6');
+  push(42, '50.0');
+  push(43, '0.0');
+  push(44, '0.0');
+  push(50, '0.0');
+  push(51, '0.0');
+  push(71, 0);
+  push(72, 1000);
+  push(73, 1);
+  push(74, 3);
+  push(75, 0);
+  push(76, 0);
+  push(77, 0);
+  push(78, 0);
+  push(0, 'ENDTAB');
 
   push(0, 'TABLE');
   push(2, 'LTYPE');
