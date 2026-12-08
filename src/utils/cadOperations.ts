@@ -1529,8 +1529,19 @@ export function moveEntitiesByDelta(
       skippedLockedCount++;
       continue;
     }
+    let nextAttrs = pl.attributes;
+    if (pl.attributes && (pl.attributes.CIR_CX !== undefined || pl.attributes.CIR_CY !== undefined)) {
+      const cx = Number(pl.attributes.CIR_CX);
+      const cy = Number(pl.attributes.CIR_CY);
+      nextAttrs = {
+        ...pl.attributes,
+        ...(Number.isFinite(cx) ? { CIR_CX: Number((cx + dx).toFixed(4)) } : {}),
+        ...(Number.isFinite(cy) ? { CIR_CY: Number((cy + dy).toFixed(4)) } : {})
+      };
+    }
     upsertPolylines.push({
       ...pl,
+      ...(nextAttrs ? { attributes: nextAttrs } : {}),
       points: pl.points.map(p => ({ ...p, x: p.x + dx, y: p.y + dy }))
     });
   }

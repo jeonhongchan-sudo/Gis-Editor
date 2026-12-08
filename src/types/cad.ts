@@ -157,7 +157,7 @@ export interface CADLayer {
   defaultEntityLineType?: string;
 }
 
-export type SnapType = 'node' | 'endpoint' | 'midpoint' | 'intersection' | 'nearest';
+export type SnapType = 'node' | 'endpoint' | 'center' | 'midpoint' | 'intersection' | 'nearest';
 
 export interface SnapPoint {
   point: Point2D;

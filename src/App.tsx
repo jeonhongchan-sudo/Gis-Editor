@@ -1966,6 +1966,16 @@ export default function App() {
               <span>{multiSelectMode ? '누적ON' : '+추가'}</span>
             </button>
 
+            {/* Quick Move button */}
+            <button
+              onClick={() => handleSelectTool('move')}
+              title="선택 객체 이동 (Move)"
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/80 hover:bg-amber-100 dark:hover:bg-amber-900 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold whitespace-nowrap transition"
+            >
+              <Move className="w-3.5 h-3.5" />
+              <span>이동</span>
+            </button>
+
             {/* Generic Attribute Editor button */}
             <button
               onClick={() => {

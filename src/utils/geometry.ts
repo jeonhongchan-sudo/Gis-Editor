@@ -19,6 +19,112 @@ export function midpoint2D(p1: Point2D, p2: Point2D): Point2D {
 }
 
 /**
+ * Computes the geometric center (area centroid, falling back to bounding-box center)
+ * for a closed polygon/polyline vertex ring.
+ */
+export function getClosedPolygonCenter(pts: Point2D[]): Point2D | null {
+  if (!Array.isArray(pts) || pts.length < 3) return null;
+
+  const last = pts[pts.length - 1];
+  const first = pts[0];
+  const unique =
+    pts.length > 3 && distance2D(first, last) < 1e-4
+      ? pts.slice(0, -1)
+      : pts;
+  const n = unique.length;
+  if (n < 3) return null;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const p = unique[i];
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  let area2 = 0;
+  let cxSum = 0;
+  let cySum = 0;
+  for (let i = 0; i < n; i++) {
+    const p0 = unique[i];
+    const p1 = unique[(i + 1) % n];
+    const cross = p0.x * p1.y - p1.x * p0.y;
+    area2 += cross;
+    cxSum += (p0.x + p1.x) * cross;
+    cySum += (p0.y + p1.y) * cross;
+  }
+
+  if (Math.abs(area2) > 1e-6) {
+    const cx = cxSum / (3 * area2);
+    const cy = cySum / (3 * area2);
+    if (Number.isFinite(cx) && Number.isFinite(cy)) {
+      return { x: cx, y: cy };
+    }
+  }
+
+  return {
+    x: (minX + maxX) / 2,
+    y: (minY + maxY) / 2
+  };
+}
+
+/**
+ * Returns the selectable/snappable center point and descriptive label for closed shapes
+ * (circles, rectangles, ellipses, closed polylines) and DXF arcs.
+ */
+export function getPolylineCenter(pl: CADPolyline): { center: Point2D; label: string } | null {
+  if (!pl || !Array.isArray(pl.points) || pl.points.length < 2) return null;
+
+  const dxfType = String(pl.attributes?.DXF_TYPE || '').toUpperCase();
+  if (!pl.isClosed && dxfType === 'ARC' && pl.points.length >= 4) {
+    const origCx = Number(pl.attributes?.CIR_CX);
+    const origCy = Number(pl.attributes?.CIR_CY);
+    const r = Number(pl.attributes?.CIR_R);
+    const sAng = Number(pl.attributes?.ARC_SANG);
+    if (Number.isFinite(origCx) && Number.isFinite(origCy) && Number.isFinite(r) && r > 0 && Number.isFinite(sAng)) {
+      const sRad = (sAng * Math.PI) / 180;
+      const dx = pl.points[0].x - (origCx + Math.cos(sRad) * r);
+      const dy = pl.points[0].y - (origCy + Math.sin(sRad) * r);
+      const cx = origCx + dx;
+      const cy = origCy + dy;
+      const tol = Math.max(0.02, r * 0.02);
+      if (pl.points.every(p => Math.abs(Math.hypot(p.x - cx, p.y - cy) - r) <= tol)) {
+        return { center: { x: cx, y: cy }, label: '호 중심 (Center)' };
+      }
+    }
+  }
+
+  if (pl.points.length < 3) return null;
+  const isClosedShape =
+    !!pl.isClosed ||
+    distance2D(pl.points[0], pl.points[pl.points.length - 1]) < 1e-4;
+  if (!isClosedShape) return null;
+
+  const center = getClosedPolygonCenter(pl.points);
+  if (!center) return null;
+
+  if (pl.id.startsWith('circle-') || dxfType === 'CIRCLE' || pl.name?.startsWith('원')) {
+    return { center, label: '원 중심 (Center)' };
+  }
+  if (pl.id.startsWith('rect-') || pl.name?.startsWith('사각형')) {
+    return { center, label: '사각 중심 (Center)' };
+  }
+  if (pl.id.startsWith('ellipse-') || pl.name?.startsWith('타원')) {
+    return { center, label: '타원 중심 (Center)' };
+  }
+  return { center, label: '도형 중심 (Center)' };
+}
+
+export function getPolygonCenter(pg: CADPolygon): { center: Point2D; label: string } | null {
+  if (!pg || !Array.isArray(pg.points) || pg.points.length < 3) return null;
+  const center = getClosedPolygonCenter(pg.points);
+  if (!center) return null;
+  return { center, label: '도형 중심 (Center)' };
+}
+
+/**
  * Returns closest point on segment p1-p2 to point p, and the distance
  */
 export function closestPointOnSegment(p: Point2D, p1: Point2D, p2: Point2D): { point: Point2D; distance: number; t: number } {
@@ -85,7 +191,7 @@ export function findSnapPoint(opts: FindSnapOptions): SnapPoint | null {
     polygons,
     texts = [],
     activePoints = [],
-    enabledSnapTypes = { node: true, endpoint: true, midpoint: true, intersection: true, nearest: true }
+    enabledSnapTypes = { node: true, endpoint: true, center: true, midpoint: true, intersection: true, nearest: true }
   } = opts;
 
   let bestSnap: SnapPoint | null = null;
@@ -187,6 +293,41 @@ export function findSnapPoint(opts: FindSnapOptions): SnapPoint | null {
           minDistance = d;
           bestSnap = { point: { ...pt }, type: 'endpoint', label: `꼭짓점 #${i + 1}` };
         }
+      }
+    }
+  }
+
+  // 2.5 Center points of circles, rectangles, ellipses, arcs, and closed polygons
+  if (enabledSnapTypes.center !== false) {
+    for (const pl of polylines) {
+      const info = getPolylineCenter(pl);
+      if (!info) continue;
+      if (Math.abs(info.center.x - worldCursor.x) > minDistance || Math.abs(info.center.y - worldCursor.y) > minDistance) continue;
+      const d = distance2D(worldCursor, info.center);
+      if (d < minDistance) {
+        minDistance = d;
+        bestSnap = {
+          point: info.center,
+          type: 'center',
+          sourceId: pl.id,
+          label: info.label
+        };
+      }
+    }
+
+    for (const poly of polygons) {
+      const info = getPolygonCenter(poly);
+      if (!info) continue;
+      if (Math.abs(info.center.x - worldCursor.x) > minDistance || Math.abs(info.center.y - worldCursor.y) > minDistance) continue;
+      const d = distance2D(worldCursor, info.center);
+      if (d < minDistance) {
+        minDistance = d;
+        bestSnap = {
+          point: info.center,
+          type: 'center',
+          sourceId: poly.id,
+          label: info.label
+        };
       }
     }
   }

@@ -33,6 +33,8 @@ import {
   distance2D, 
   findSnapPoint, 
   closestPointOnSegment, 
+  getPolylineCenter,
+  getPolygonCenter,
   isPointInBox, 
   isLineInOrIntersectBox, 
   isPolylineInOrIntersectBox, 
@@ -791,6 +793,11 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
             getCell(cx, cy).polylines.push(pl);
           }
         }
+      } else {
+        const centerInfo = getPolylineCenter(pl);
+        if (centerInfo) {
+          getCell(Math.floor(centerInfo.center.x / cellSize), Math.floor(centerInfo.center.y / cellSize)).polylines.push(pl);
+        }
       }
     }
 
@@ -815,6 +822,11 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           for (let cy = minCy; cy <= maxCy; cy++) {
             getCell(cx, cy).polygons.push(pg);
           }
+        }
+      } else {
+        const centerInfo = getPolygonCenter(pg);
+        if (centerInfo) {
+          getCell(Math.floor(centerInfo.center.x / cellSize), Math.floor(centerInfo.center.y / cellSize)).polygons.push(pg);
         }
       }
     }
@@ -1038,6 +1050,58 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       if (l?.visible === false) continue;
       if (distance2D(targetWorld, { x: txt.x, y: txt.y }) < hitRadius) return txt.id;
     }
+
+    // Check shape center nodes (circles, rectangles, ellipses, arcs, closed polygons)
+    let bestCenterId: string | null = null;
+    let bestCenterDist = hitRadius;
+    let bestCenterSpan = Infinity;
+    for (const pl of polylines) {
+      const l = layerMap.current.get(pl.layerId);
+      if (l?.visible === false) continue;
+      const info = getPolylineCenter(pl);
+      if (!info) continue;
+      const d = distance2D(targetWorld, info.center);
+      if (d < hitRadius) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let i = 0; i < pl.points.length; i++) {
+          const p = pl.points[i];
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const span = (maxX - minX) * (maxY - minY);
+        if (d < bestCenterDist - 1e-4 || (Math.abs(d - bestCenterDist) <= 1e-4 && span < bestCenterSpan)) {
+          bestCenterDist = d;
+          bestCenterSpan = span;
+          bestCenterId = pl.id;
+        }
+      }
+    }
+    for (const pg of polygons) {
+      const l = layerMap.current.get(pg.layerId);
+      if (l?.visible === false) continue;
+      const info = getPolygonCenter(pg);
+      if (!info) continue;
+      const d = distance2D(targetWorld, info.center);
+      if (d < hitRadius) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let i = 0; i < pg.points.length; i++) {
+          const p = pg.points[i];
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const span = (maxX - minX) * (maxY - minY);
+        if (d < bestCenterDist - 1e-4 || (Math.abs(d - bestCenterDist) <= 1e-4 && span < bestCenterSpan)) {
+          bestCenterDist = d;
+          bestCenterSpan = span;
+          bestCenterId = pg.id;
+        }
+      }
+    }
+    if (bestCenterId) return bestCenterId;
     for (const pl of polylines) {
       const l = layerMap.current.get(pl.layerId);
       if (l?.visible === false) continue;
@@ -1207,8 +1271,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     // 2. POLYLINE TOOL: STRICT NODE REQUIREMENT
     // User request: "연속 그리기는 측점(노드)가 있는 곳에서만 적용되게 해줘... 우리 도면은 텍스트가 노드점이 돼..."
     if (tool === 'polyline') {
-      if (!snapRes.snap || (snapRes.snap.type !== 'node' && snapRes.snap.type !== 'endpoint')) {
-        showNodeHint('연속선은 측점(노드) 또는 텍스트 점을 클릭해서 연결해야 합니다.');
+      if (!snapRes.snap || (snapRes.snap.type !== 'node' && snapRes.snap.type !== 'endpoint' && snapRes.snap.type !== 'center')) {
+        showNodeHint('연속선은 측점(노드), 도형 중심점 또는 텍스트 점을 클릭해서 연결해야 합니다.');
         return;
       }
 
@@ -1523,16 +1587,32 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       return;
     }
 
-    // 12. MOVE TOOL (Select entity -> Base point -> Destination point)
+    // 12. MOVE TOOL (Select entity -> Base point -> Destination point; clicking a shape's center selects & anchors base point)
     if (tool === 'move') {
       if (selectedEntityIds.length === 0) {
-        const hitId = findSingleHitEntityId(targetWorld, 18 / view.zoom);
+        const hitId =
+          findSingleHitEntityId(targetWorld, 18 / view.zoom) ||
+          (snapRes.snap?.type === 'center' && snapRes.snap.sourceId ? snapRes.snap.sourceId : null);
         if (!hitId) {
-          showNodeHint('먼저 이동할 객체를 클릭하거나 영역 선택으로 지정하세요.');
+          showNodeHint('먼저 이동할 객체(또는 도형 중심점)를 클릭하거나 영역 선택으로 지정하세요.');
+          return;
+        }
+        if (snapRes.snap?.type === 'center' && snapRes.snap.sourceId === hitId) {
+          const targetEntity =
+            polylines.find(pl => pl.id === hitId) ||
+            polygons.find(pg => pg.id === hitId);
+          if (targetEntity && layerMap.current.get(targetEntity.layerId)?.locked) {
+            onSelectEntities?.([hitId]);
+            showNodeHint('잠긴 레이어의 객체는 이동할 수 없습니다.');
+            return;
+          }
+          onSelectEntities?.([hitId]);
+          setActivePoints([snapRes.snap.point]);
+          showNodeHint('도형 중심을 기준점으로 선택했습니다. 이동할 목표 지점을 클릭하세요.');
           return;
         }
         onSelectEntities?.([hitId]);
-        showNodeHint('기준점(시작 위치)을 클릭하거나 상단에 ΔX/ΔY를 입력하세요.');
+        showNodeHint('기준점(도형 중심·꼭짓점·위치)을 클릭하거나 상단에 ΔX/ΔY를 입력하세요.');
         return;
       }
 
@@ -1891,13 +1971,18 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       ctx.lineWidth = isSelected ? 3.5 : 2;
       ctx.stroke();
 
+      const pgCenterInfo = getPolygonCenter(pg);
+      const showCenterHandle = isSelected || tool === 'move';
+
       // Area label
       if (view.zoom > 0.04) {
-        let cx = 0, cy = 0;
-        pg.points.forEach(p => { cx += p.x; cy += p.y; });
-        cx /= pg.points.length;
-        cy /= pg.points.length;
-        const screenC = getScreen({ x: cx, y: cy });
+        const labelWorldCenter = pgCenterInfo ? pgCenterInfo.center : (() => {
+          let cx = 0, cy = 0;
+          pg.points.forEach(p => { cx += p.x; cy += p.y; });
+          return { x: cx / pg.points.length, y: cy / pg.points.length };
+        })();
+        const screenC = getScreen(labelWorldCenter);
+        const labelOffsetY = showCenterHandle ? 16 : 0;
 
         let area = 0;
         for (let i = 0; i < pg.points.length; i++) {
@@ -1913,14 +1998,29 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           ctx.lineJoin = 'round';
           ctx.lineWidth = labelFont.styleMode === 'bold-halo' ? 2.5 : 1.6;
           ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.9)' : 'rgba(9, 13, 22, 0.8)';
-          ctx.strokeText(areaText, screenC.x, screenC.y);
+          ctx.strokeText(areaText, screenC.x, screenC.y + labelOffsetY);
         }
         ctx.fillStyle = isSelected
           ? (isLightBackdrop ? '#d97706' : '#fbbf24')
           : (isLightBackdrop ? '#0f172a' : '#f8fafc');
-        ctx.fillText(areaText, screenC.x, screenC.y);
+        ctx.fillText(areaText, screenC.x, screenC.y + labelOffsetY);
+      }
+
+      if (isSelected) {
+        ctx.fillStyle = '#fbbf24';
+        pg.points.forEach(p => {
+          const sp = getScreen(p);
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+      if (showCenterHandle && pgCenterInfo) {
+        drawCenterNodeGlyph(ctx, getScreen(pgCenterInfo.center), isSelected, tool === 'move');
       }
     });
+
+    let moveCenterGlyphCount = 0;
 
     // 4. Render Polylines
     polylines.forEach(pl => {
@@ -2012,7 +2112,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         }
       }
 
-      // If selected, highlight vertex nodes
+      // If selected, highlight vertex nodes + center node; in Move mode also expose shape center nodes
       if (isSelected) {
         ctx.fillStyle = '#fbbf24';
         pl.points.forEach(p => {
@@ -2021,6 +2121,16 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           ctx.arc(sp.x, sp.y, 3, 0, Math.PI * 2);
           ctx.fill();
         });
+        const centerInfo = getPolylineCenter(pl);
+        if (centerInfo) {
+          drawCenterNodeGlyph(ctx, getScreen(centerInfo.center), true, tool === 'move');
+        }
+      } else if (tool === 'move' && moveCenterGlyphCount < 400) {
+        const centerInfo = getPolylineCenter(pl);
+        if (centerInfo) {
+          moveCenterGlyphCount++;
+          drawCenterNodeGlyph(ctx, getScreen(centerInfo.center), false, true);
+        }
       }
     });
 
@@ -2617,6 +2727,23 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
             }
             if (pl.isClosed) ctx.closePath();
             ctx.stroke();
+
+            const centerInfo = getPolylineCenter(pl);
+            if (centerInfo) {
+              const gc = getScreen({ x: centerInfo.center.x + dx, y: centerInfo.center.y + dy });
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.strokeStyle = '#38bdf8';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(gc.x, gc.y, 4.5, 0, Math.PI * 2);
+              ctx.moveTo(gc.x - 6, gc.y);
+              ctx.lineTo(gc.x + 6, gc.y);
+              ctx.moveTo(gc.x, gc.y - 6);
+              ctx.lineTo(gc.x, gc.y + 6);
+              ctx.stroke();
+              ctx.restore();
+            }
           }
           for (const pg of polygons) {
             if (!selectedSet.has(pg.id) || pg.points.length < 3) continue;
@@ -2629,6 +2756,23 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
             }
             ctx.closePath();
             ctx.stroke();
+
+            const centerInfo = getPolygonCenter(pg);
+            if (centerInfo) {
+              const gc = getScreen({ x: centerInfo.center.x + dx, y: centerInfo.center.y + dy });
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.strokeStyle = '#38bdf8';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(gc.x, gc.y, 4.5, 0, Math.PI * 2);
+              ctx.moveTo(gc.x - 6, gc.y);
+              ctx.lineTo(gc.x + 6, gc.y);
+              ctx.moveTo(gc.x, gc.y - 6);
+              ctx.lineTo(gc.x, gc.y + 6);
+              ctx.stroke();
+              ctx.restore();
+            }
           }
           for (const t of texts) {
             if (!selectedSet.has(t.id)) continue;
@@ -3582,6 +3726,40 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   );
 };
 
+// Helper: Draw Center Node Handle (for circles, rectangles, ellipses, arcs, polygons)
+function drawCenterNodeGlyph(
+  ctx: CanvasRenderingContext2D,
+  screenPt: { x: number; y: number },
+  isSelected: boolean,
+  isMoveMode: boolean
+) {
+  const { x, y } = screenPt;
+  ctx.save();
+  const radius = isSelected ? 4.8 : 3.8;
+  const arm = isSelected ? 7.5 : 6;
+  ctx.strokeStyle = isSelected ? '#f59e0b' : (isMoveMode ? 'rgba(56, 189, 248, 0.85)' : '#fbbf24');
+  ctx.fillStyle = isSelected ? 'rgba(245, 158, 11, 0.22)' : 'rgba(56, 189, 248, 0.16)';
+  ctx.lineWidth = isSelected ? 1.8 : 1.4;
+
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(x - arm, y);
+  ctx.lineTo(x + arm, y);
+  ctx.moveTo(x, y - arm);
+  ctx.lineTo(x, y + arm);
+  ctx.stroke();
+
+  ctx.fillStyle = isSelected ? '#ffffff' : '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(x, y, 1.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 // Helper: Draw Magnetic Snap Marker
 function drawSnapMarker(
   ctx: CanvasRenderingContext2D,
@@ -3601,6 +3779,15 @@ function drawSnapMarker(
   } else if (type === 'endpoint') {
     ctx.strokeStyle = '#22c55e';
     ctx.strokeRect(x - 6, y - 6, 12, 12);
+  } else if (type === 'center') {
+    ctx.strokeStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+    ctx.moveTo(x - 9, y);
+    ctx.lineTo(x + 9, y);
+    ctx.moveTo(x, y - 9);
+    ctx.lineTo(x, y + 9);
+    ctx.stroke();
   } else if (type === 'midpoint') {
     ctx.strokeStyle = '#06b6d4';
     ctx.beginPath();
@@ -3632,14 +3819,18 @@ function drawSnapMarker(
   ctx.font = `10px ${CANVAS_SANS_FONT}`;
   const textW = ctx.measureText(label).width;
   ctx.fillStyle = theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.95)';
-  ctx.strokeStyle = theme === 'dark' ? '#22c55e' : '#16a34a';
+  ctx.strokeStyle = type === 'center'
+    ? '#f59e0b'
+    : (theme === 'dark' ? '#22c55e' : '#16a34a');
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.roundRect(x + 10, y + 10, textW + 10, 17, 4);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = theme === 'dark' ? '#4ade80' : '#15803d';
+  ctx.fillStyle = type === 'center'
+    ? (theme === 'dark' ? '#fbbf24' : '#d97706')
+    : (theme === 'dark' ? '#4ade80' : '#15803d');
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillText(label, x + 15, y + 22);
