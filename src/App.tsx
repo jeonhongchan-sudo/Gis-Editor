@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move } from 'lucide-react';
+import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, TextCursorInput } from 'lucide-react';
 import { distance2D } from './utils/geometry';
 import { CADGeometryMutation, OffsetTargetHit, createCirclePolyline, createEllipseByDimensions, createLeaderPolyline, createRectangleByDimensions, joinLinearEntities, moveEntitiesByDelta } from './utils/cadOperations';
 import { forceRefreshAppFromServer } from './utils/pwaRefresh';
@@ -28,7 +28,8 @@ import {
 import {
   applyLayerLineDefaults,
   mergeDxfDrawingMeta,
-  mergeLayerCadDefaults
+  mergeLayerCadDefaults,
+  resolveLayerTextDefaults
 } from './utils/layerDefaults';
 import { CADCanvas } from './components/CADCanvas';
 import { Toolbar } from './components/Toolbar';
@@ -251,6 +252,15 @@ export default function App() {
     textHeight: number;
   } | null>(null);
   const [pendingLeaderText, setPendingLeaderText] = useState<string>('');
+  const [textHeightInput, setTextHeightInput] = useState<string>('1.5');
+  const [textAutoSize, setTextAutoSize] = useState<boolean>(true);
+  const [textRotationInput, setTextRotationInput] = useState<string>('0');
+  const [pendingTextPlacement, setPendingTextPlacement] = useState<{
+    point: Point2D;
+    height: number;
+    rotation: number;
+  } | null>(null);
+  const [pendingTextValue, setPendingTextValue] = useState<string>('');
   const [cadToast, setCadToast] = useState<string | null>(null);
   const cadToastTimerRef = useRef<any>(null);
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
@@ -390,6 +400,34 @@ export default function App() {
     };
   }, [leaderTextInput, leaderHeightInput, leaderAutoSize, pendingLeader, pendingLeaderText]);
 
+  const textDraftSpec = useMemo(() => {
+    const rawH = parseFloat(textHeightInput);
+    const textHeight = isFinite(rawH) && rawH > 1e-3 ? rawH : null;
+    const rawRot = parseFloat(textRotationInput);
+    const rotation = isFinite(rawRot) ? rawRot : 0;
+    return {
+      textHeight,
+      autoSize: textAutoSize,
+      rotation
+    };
+  }, [textHeightInput, textAutoSize, textRotationInput]);
+
+  const pendingTextPreview = useMemo(() => {
+    if (!pendingTextPlacement) return null;
+    const rawH = parseFloat(textHeightInput);
+    const height = !textAutoSize && isFinite(rawH) && rawH > 1e-3
+      ? rawH
+      : pendingTextPlacement.height;
+    const rawRot = parseFloat(textRotationInput);
+    const rotation = isFinite(rawRot) ? rawRot : pendingTextPlacement.rotation;
+    return {
+      point: pendingTextPlacement.point,
+      height,
+      rotation,
+      text: pendingTextValue
+    };
+  }, [pendingTextPlacement, pendingTextValue, textAutoSize, textHeightInput, textRotationInput]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
@@ -404,6 +442,8 @@ export default function App() {
         setOffsetTarget(null);
         setPendingLeader(null);
         setPendingLeaderText('');
+        setPendingTextPlacement(null);
+        setPendingTextValue('');
         setSelectedEntityIds([]);
       } else if (e.key === 'Enter') {
         if (tool === 'join') {
@@ -529,6 +569,56 @@ export default function App() {
     pushHistory('연속선 추가');
   };
 
+  const handleAddText = async (textEntity: CADText) => {
+    const targetLayer = layers.find(l => l.id === textEntity.layerId);
+    const defaults = resolveLayerTextDefaults(targetLayer, dxfMeta);
+    const mergedAttrs: Record<string, string | number> = {
+      ...(textEntity.attributes || {})
+    };
+    if (defaults.textStyle && !mergedAttrs.TEXTSTYLE) {
+      mergedAttrs.TEXTSTYLE = defaults.textStyle;
+    }
+    if (defaults.dxfAci !== undefined && mergedAttrs.DXF_ACI === undefined) {
+      mergedAttrs.DXF_ACI = defaults.dxfAci;
+    }
+    const enriched: CADText = {
+      ...textEntity,
+      ...(textEntity.color ? { color: textEntity.color } : defaults.color ? { color: defaults.color } : {}),
+      ...(Object.keys(mergedAttrs).length > 0 ? { attributes: mergedAttrs } : {})
+    };
+    setTexts(prev => [...prev, enriched]);
+    await saveEntityToDb('texts', enriched);
+    pushHistory('문자 추가');
+  };
+
+  const handleConfirmPendingText = async () => {
+    if (!pendingTextPlacement) return;
+    const clean = pendingTextValue.trim();
+    if (!clean) {
+      showCadToast('입력할 문자를 작성해 주세요.');
+      return;
+    }
+    const rawH = parseFloat(textHeightInput);
+    const finalHeight = !textAutoSize && isFinite(rawH) && rawH > 1e-3
+      ? rawH
+      : pendingTextPlacement.height;
+    const rawRot = parseFloat(textRotationInput);
+    const finalRotation = isFinite(rawRot) ? rawRot : pendingTextPlacement.rotation;
+
+    const newText: CADText = {
+      id: `txt-${Date.now()}`,
+      x: pendingTextPlacement.point.x,
+      y: pendingTextPlacement.point.y,
+      text: clean,
+      height: finalHeight,
+      rotation: finalRotation,
+      layerId: activeLayerId
+    };
+    await handleAddText(newText);
+    setPendingTextPlacement(null);
+    setPendingTextValue('');
+  };
+
   const handleConfirmPendingLeader = async () => {
     if (!pendingLeader) return;
     const clean = pendingLeaderText.trim();
@@ -553,6 +643,8 @@ export default function App() {
     setOffsetTarget(null);
     setPendingLeader(null);
     setPendingLeaderText('');
+    setPendingTextPlacement(null);
+    setPendingTextValue('');
     if (nextTool === 'join') {
       const validLineIds = new Set([...lines.map(l => l.id), ...polylines.filter(pl => !pl.isClosed).map(pl => pl.id)]);
       setSelectedEntityIds(prev => prev.filter(id => validLineIds.has(id)));
@@ -762,7 +854,7 @@ export default function App() {
     pushHistory(`선택 객체 ${selectedEntityIds.length}개 레이어 일괄 변경`);
   };
 
-  const handleUpdateEntityAttributes = async (updates: { id: string; type: EntityType; name?: string; attributes: Record<string, string | number> }[]) => {
+  const handleUpdateEntityAttributes = async (updates: { id: string; type: EntityType; name?: string; height?: number; rotation?: number; attributes: Record<string, string | number> }[]) => {
     if (updates.length === 0) return;
     const updateMap = new Map(updates.map(u => [u.id, u]));
     const resolvedPointUpdates = new Map<string, { name: string; attributes: Record<string, string | number> }>();
@@ -819,7 +911,14 @@ export default function App() {
     }));
     setTexts(prev => prev.map(t => {
       const u = updateMap.get(t.id);
-      return (u && u.type === 'text') ? { ...t, text: u.name || t.text, attributes: u.attributes } : t;
+      if (!u || u.type !== 'text') return t;
+      return {
+        ...t,
+        text: u.name || t.text,
+        ...(u.height !== undefined && Number.isFinite(u.height) && u.height > 0 ? { height: u.height } : {}),
+        ...(u.rotation !== undefined && Number.isFinite(u.rotation) ? { rotation: u.rotation } : {}),
+        attributes: u.attributes
+      };
     }));
 
     // 2. Persist to DB
@@ -843,6 +942,10 @@ export default function App() {
           if (nextName) {
             if (u.type === 'text') updateObj.text = nextName;
             else updateObj.name = nextName;
+          }
+          if (u.type === 'text') {
+            if (u.height !== undefined && Number.isFinite(u.height) && u.height > 0) updateObj.height = u.height;
+            if (u.rotation !== undefined && Number.isFinite(u.rotation)) updateObj.rotation = u.rotation;
           }
           dbUpdates.push(collection.where('id').equals(u.id).modify(updateObj));
         }
@@ -1254,6 +1357,12 @@ export default function App() {
             setPendingLeader(draft);
             setPendingLeaderText('');
           }}
+          textSpec={textDraftSpec}
+          pendingText={pendingTextPreview}
+          onRequestTextPlacement={(draft) => {
+            setPendingTextPlacement(draft);
+            setPendingTextValue('');
+          }}
           snapEnabled={snapEnabled}
           layers={layers} points={points} lines={lines} polylines={polylines} polygons={polygons} texts={texts}
           activeLayerId={activeLayerId} 
@@ -1652,6 +1761,125 @@ export default function App() {
             >
               취소
             </button>
+          </div>
+        )}
+
+        {/* Standalone CAD Text Floating Bar (Pick Location First -> Enter Text) */}
+        {tool === 'text' && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-sky-400 dark:border-sky-500/80 px-2.5 py-1.5 rounded-xl shadow-xl max-w-[96vw]">
+            <TextCursorInput className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span className="text-[11px] font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">문자</span>
+            {!pendingTextPlacement && (
+              <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                위치 클릭 후 입력
+              </span>
+            )}
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  setTextAutoSize(prev => {
+                    const next = !prev;
+                    if (!next) {
+                      const layerH = layers.find(l => l.id === activeLayerId)?.defaultTextHeight || dxfMeta?.defaultTextHeight;
+                      if (layerH && Number.isFinite(layerH) && layerH > 0) {
+                        setTextHeightInput(String(layerH));
+                      }
+                    }
+                    return next;
+                  });
+                }}
+                title="켜면 현재 화면 줌 배율에 맞춘 글자 크기로 자동 배치됩니다"
+                className={`px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition ${
+                  textAutoSize
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                크기 자동
+              </button>
+              {!textAutoSize && (
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.05"
+                    value={textHeightInput}
+                    onChange={e => setTextHeightInput(e.target.value)}
+                    placeholder="m"
+                    className="w-14 px-1.5 py-1 rounded-lg text-[11px] font-mono bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
+                  />
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">m</span>
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">각도</span>
+              <input
+                type="number"
+                step="any"
+                value={textRotationInput}
+                onChange={e => setTextRotationInput(e.target.value)}
+                className="w-12 px-1.5 py-1 rounded-lg text-[11px] font-mono bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-sky-500 text-right"
+              />
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">°</span>
+            </div>
+            <button
+              onClick={() => handleSelectTool('pan')}
+              title="종료"
+              className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 transition"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Post-Pick Standalone Text Input Prompt */}
+        {pendingTextPlacement && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 flex flex-col gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-2 border-sky-500 px-3 py-2 rounded-xl shadow-2xl max-w-[94vw] animate-in fade-in slide-in-from-top-2 duration-150">
+            <div className="flex items-center justify-between gap-3 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+              <span>
+                배치 위치: X {pendingTextPlacement.point.x.toFixed(3)} · Y {pendingTextPlacement.point.y.toFixed(3)}
+              </span>
+              <span className="text-sky-600 dark:text-sky-400 font-semibold">
+                높이 {(pendingTextPreview?.height ?? pendingTextPlacement.height).toFixed(2)}m
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={pendingTextValue}
+                onChange={e => setPendingTextValue(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleConfirmPendingText();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setPendingTextPlacement(null);
+                    setPendingTextValue('');
+                  }
+                }}
+                placeholder="도면에 입력할 문자를 작성하세요..."
+                className="w-48 sm:w-64 px-2.5 py-1.5 rounded-lg text-xs bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
+              />
+              <button
+                onClick={handleConfirmPendingText}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-xs font-semibold whitespace-nowrap transition"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>입력</span>
+              </button>
+              <button
+                onClick={() => {
+                  setPendingTextPlacement(null);
+                  setPendingTextValue('');
+                }}
+                className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-medium whitespace-nowrap transition"
+              >
+                취소
+              </button>
+            </div>
           </div>
         )}
 

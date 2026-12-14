@@ -30,7 +30,8 @@ import {
   Pencil,
   Wrench,
   Layers,
-  Type
+  Type,
+  TextCursorInput
 } from 'lucide-react';
 import { ToolMode } from '../types/cad';
 import {
@@ -214,6 +215,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       variant: 'sky',
       isTool: 'leader',
       onSelect: () => selectSubTool('leader')
+    },
+    {
+      id: 'text',
+      label: '문자',
+      title: '문자 입력 (위치 선택 후 글자 입력)',
+      icon: <TextCursorInput className="w-4 h-4 shrink-0" />,
+      variant: 'sky',
+      isTool: 'text',
+      onSelect: () => selectSubTool('text')
     }
   ];
 
@@ -400,7 +410,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         {/* Draw Category */}
         <button
           onClick={() => toggleCategory('draw')}
-          title="그리기 (연속선·직선·사각형·원·타원·다각형선·인출선)"
+          title="그리기 (연속선·직선·사각형·원·타원·다각형선·인출선·문자)"
           className={`${dockButtonBase} py-1.5 [@media(max-height:540px)]:py-1 px-1 ${
             activeDrawTool
               ? activeVariantClass(true, activeDrawTool.variant)

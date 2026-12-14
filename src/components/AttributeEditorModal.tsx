@@ -37,7 +37,7 @@ interface AttributeEditorModalProps {
   polygons: CADPolygon[];
   texts: CADText[];
   targetIds?: string[];
-  onUpdateAttributes: (updates: { id: string; type: EntityType; name?: string; attributes: Record<string, string | number> }[]) => void;
+  onUpdateAttributes: (updates: { id: string; type: EntityType; name?: string; height?: number; rotation?: number; attributes: Record<string, string | number> }[]) => void;
   onFocusEntity?: (points: Point2D[]) => void;
   onClose: () => void;
 }
@@ -289,6 +289,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
   const [markerSymbol, setMarkerSymbol] = useState<string>('circle');
   const [markerSize, setMarkerSize] = useState<string>('medium');
   const [textHeight, setTextHeight] = useState<string>('1');
+  const [textAngle, setTextAngle] = useState<string>('0');
   const [customFields, setCustomFields] = useState<Array<{ key: string; value: string }>>([]);
 
   // Update form fields when selection changes
@@ -311,10 +312,18 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
         setMarkerSize(normalizeMarkerSizeValue(existing['marker-size'] ?? existing['marker-siz']));
         const rawH = Number(existing.TEXTHEIGHT ?? existing.textheight ?? existing.HEIGHT ?? existing.height);
         setTextHeight(Number.isFinite(rawH) && rawH > 0 ? String(rawH) : '1');
+        setTextAngle('0');
+      } else if (firstEntity.type === 'text') {
+        const srcText = texts.find(t => t.id === firstEntity.id);
+        setMarkerSymbol('circle');
+        setMarkerSize('medium');
+        setTextHeight(srcText && Number.isFinite(srcText.height) && srcText.height > 0 ? String(srcText.height) : '1');
+        setTextAngle(srcText && Number.isFinite(srcText.rotation) ? String(srcText.rotation) : '0');
       } else {
         setMarkerSymbol('circle');
         setMarkerSize('medium');
         setTextHeight('1');
+        setTextAngle('0');
       }
     } else if (targetEntities.length > 1) {
       setEntityName(`${targetEntities.length}개 객체 선택됨`);
@@ -322,14 +331,16 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
       setMarkerSymbol('');
       setMarkerSize('');
       setTextHeight('');
+      setTextAngle('');
     } else {
       setEntityName('');
       setCustomFields([]);
       setMarkerSymbol('circle');
       setMarkerSize('medium');
       setTextHeight('1');
+      setTextAngle('0');
     }
-  }, [selectedIds, allEntitiesList]);
+  }, [selectedIds, allEntitiesList, texts]);
 
   // Table search
   const [tableSearch, setTableSearch] = useState('');
@@ -400,6 +411,8 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
 
     const parsedInputHeight = Number(textHeight.trim());
     const hasValidInputHeight = textHeight.trim() !== '' && Number.isFinite(parsedInputHeight) && parsedInputHeight > 0;
+    const parsedInputAngle = Number(textAngle.trim());
+    const hasValidInputAngle = textAngle.trim() !== '' && Number.isFinite(parsedInputAngle);
 
     const updates = targetEntities.map(ent => {
       const hiddenDxfMeta: Record<string, string | number> = {};
@@ -434,6 +447,18 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
         finalAttributes['marker-symbol'] = markerSymbol || prevSymbol;
         finalAttributes['marker-size'] = markerSize ? normalizeMarkerSizeValue(markerSize) : prevSize;
         finalAttributes.TEXTHEIGHT = hasValidInputHeight ? parsedInputHeight : prevHeight;
+      }
+
+      if (ent.type === 'text') {
+        const srcText = texts.find(t => t.id === ent.id);
+        return {
+          id: ent.id,
+          type: ent.type,
+          name: nextName,
+          height: hasValidInputHeight ? parsedInputHeight : (srcText?.height || 1),
+          rotation: hasValidInputAngle ? parsedInputAngle : (srcText?.rotation ?? 0),
+          attributes: finalAttributes
+        };
       }
 
       return {
@@ -794,6 +819,43 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                           <p className="text-[10px] text-slate-500 leading-relaxed">
                             객체명은 <span className="font-mono font-bold text-sky-600 dark:text-sky-400">TEXTSTRING</span>으로 통합 저장되며, SHP/GeoJSON 내보내기 시 색상은 제외됩니다.
                           </p>
+                        </div>
+                      )}
+
+                      {targetEntities.length === 1 && firstEntity?.type === 'text' && (
+                        <div className="p-3 bg-purple-50/60 dark:bg-purple-950/20 border border-purple-200/80 dark:border-purple-800/60 rounded-xl space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-purple-700 dark:text-purple-300 flex items-center gap-1.5">
+                              <Type className="w-3.5 h-3.5 shrink-0" />
+                              <span>CAD 문자 설정</span>
+                            </span>
+                            <span className="text-[10px] text-slate-500 shrink-0">
+                              레이어: {firstEntity.layerName}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-bold text-slate-500 uppercase block">문자 높이 (m)</label>
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.01"
+                                value={textHeight}
+                                onChange={e => setTextHeight(e.target.value)}
+                                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-purple-500 font-mono"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-bold text-slate-500 uppercase block">회전 각도 (°)</label>
+                              <input
+                                type="number"
+                                step="any"
+                                value={textAngle}
+                                onChange={e => setTextAngle(e.target.value)}
+                                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-purple-500 font-mono"
+                              />
+                            </div>
+                          </div>
                         </div>
                       )}
 

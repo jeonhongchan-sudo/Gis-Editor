@@ -98,6 +98,22 @@ interface CADCanvasProps {
     landing: Point2D;
     textHeight: number;
   }) => void;
+  textSpec?: {
+    textHeight: number | null;
+    autoSize: boolean;
+    rotation: number;
+  } | null;
+  pendingText?: {
+    point: Point2D;
+    height: number;
+    rotation: number;
+    text: string;
+  } | null;
+  onRequestTextPlacement?: (draft: {
+    point: Point2D;
+    height: number;
+    rotation: number;
+  }) => void;
   snapEnabled: boolean;
   layers: CADLayer[];
   points: CADPoint[];
@@ -141,6 +157,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   leaderSpec = null,
   pendingLeader = null,
   onRequestLeaderText,
+  textSpec = null,
+  pendingText = null,
+  onRequestTextPlacement,
   snapEnabled,
   layers,
   points,
@@ -1049,6 +1068,23 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       const l = layerMap.current.get(txt.layerId);
       if (l?.visible === false) continue;
       if (distance2D(targetWorld, { x: txt.x, y: txt.y }) < hitRadius) return txt.id;
+
+      const renderPxHeight = Math.max(9.5, (txt.height || 1) * view.zoom);
+      let estWidthPx = 0;
+      for (const ch of txt.text || '') {
+        estWidthPx += /[\u3131-\uD79D\u4E00-\u9FFF\u3040-\u30FF]/.test(ch)
+          ? renderPxHeight * 0.95
+          : renderPxHeight * 0.62;
+      }
+      estWidthPx = Math.max(12, estWidthPx);
+      const rad = (-(txt.rotation || 0) * Math.PI) / 180;
+      const dxPx = (targetWorld.x - txt.x) * view.zoom;
+      const dyPx = -(targetWorld.y - txt.y) * view.zoom;
+      const lx = dxPx * Math.cos(rad) + dyPx * Math.sin(rad);
+      const ly = -dxPx * Math.sin(rad) + dyPx * Math.cos(rad);
+      if (lx >= -6 && lx <= estWidthPx + 10 && ly >= -renderPxHeight - 6 && ly <= 6) {
+        return txt.id;
+      }
     }
 
     // Check shape center nodes (circles, rectangles, ellipses, arcs, closed polygons)
@@ -1230,7 +1266,18 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         });
         texts.forEach(t => {
           const lay = layerMap.current.get(t.layerId);
-          if (lay?.visible !== false && isPointInBox({ x: t.x, y: t.y }, box)) foundIds.push(t.id);
+          if (lay?.visible === false) return;
+          if (isPointInBox({ x: t.x, y: t.y }, box)) {
+            foundIds.push(t.id);
+            return;
+          }
+          const worldH = Math.max(9.5 / Math.max(view.zoom, 0.001), t.height || 1);
+          const estLenWorld = Math.max(worldH * 0.6, (t.text || '').length * worldH * 0.72);
+          const rad = ((t.rotation || 0) * Math.PI) / 180;
+          const endPt = { x: t.x + Math.cos(rad) * estLenWorld, y: t.y + Math.sin(rad) * estLenWorld };
+          if (isLineInOrIntersectBox({ x: t.x, y: t.y }, endPt, box)) {
+            foundIds.push(t.id);
+          }
         });
 
         if (e.shiftKey || multiSelectMode) {
@@ -1459,6 +1506,22 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           showNodeHint('상단 입력창에 인출선 글자를 입력해 주세요.');
         }
       }
+      return;
+    }
+
+    // 8.6 STANDALONE TEXT TOOL (Pick location first -> type text)
+    if (tool === 'text') {
+      const clickCoord = pickCoord(snapRes.effectiveWorld);
+      const effectiveHeight =
+        textSpec?.autoSize || !textSpec?.textHeight
+          ? Math.max(0.05, Number((14 / Math.max(view.zoom, 0.001)).toFixed(2)))
+          : textSpec.textHeight;
+      const rotationDeg = textSpec?.rotation ?? 0;
+      onRequestTextPlacement?.({
+        point: clickCoord,
+        height: effectiveHeight,
+        rotation: rotationDeg
+      });
       return;
     }
 
@@ -2470,7 +2533,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       const sp = getScreen({ x: txt.x, y: txt.y });
       const isSelected = selectedSet.has(txt.id);
 
-      ctx.fillStyle = isSelected ? '#f59e0b' : (txt.color || tLayer?.color || '#ffffff');
+      ctx.fillStyle = isSelected ? '#f59e0b' : (txt.color || tLayer?.color || (isLightBackdrop ? '#1e293b' : '#ffffff'));
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, isSelected ? 3.5 : 2, 0, Math.PI * 2);
       ctx.fill();
@@ -2631,6 +2694,33 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.textBaseline = 'middle';
         ctx.fillText(label, sc.x + 18, sc.y - 14);
         ctx.restore();
+      } else if (tool === 'text' && !pendingText) {
+        const sc = getScreen(effectivePreviewCursor);
+        const effH =
+          textSpec?.autoSize || !textSpec?.textHeight
+            ? Math.max(0.05, Number((14 / Math.max(view.zoom, 0.001)).toFixed(2)))
+            : textSpec.textHeight;
+        const pxH = Math.max(9.5, effH * view.zoom);
+        const rotDeg = textSpec?.rotation ?? 0;
+
+        ctx.save();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(sc.x - 6, sc.y);
+        ctx.lineTo(sc.x + 6, sc.y);
+        ctx.moveTo(sc.x, sc.y - 6);
+        ctx.lineTo(sc.x, sc.y + 6);
+        ctx.stroke();
+
+        ctx.translate(sc.x, sc.y);
+        if (rotDeg) ctx.rotate((-rotDeg * Math.PI) / 180);
+        ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
+        ctx.fillText('문자 위치', 5, -2);
+        ctx.restore();
       }
     }
 
@@ -2669,6 +2759,41 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.fillStyle = '#38bdf8';
         ctx.fillText(textStr, midS.x, midS.y - Math.max(2, pxH * 0.25));
       }
+      ctx.restore();
+    }
+
+    // 7.9 Pending Standalone Text Draft Preview (while post-pick input popup is open)
+    if (pendingText) {
+      const sp = getScreen(pendingText.point);
+      const pxH = Math.max(9.5, pendingText.height * view.zoom);
+      const previewStr = pendingText.text.trim() || '문자 입력...';
+
+      ctx.save();
+      ctx.fillStyle = '#10b981';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.translate(sp.x, sp.y);
+      if (pendingText.rotation) {
+        ctx.rotate((-pendingText.rotation * Math.PI) / 180);
+      }
+      ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      const tw = ctx.measureText(previewStr).width;
+
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(2, -pxH - 2, tw + 8, pxH + 4);
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = pendingText.text.trim() ? '#38bdf8' : 'rgba(56, 189, 248, 0.72)';
+      ctx.fillText(previewStr, 4, 0);
       ctx.restore();
     }
 
@@ -2781,6 +2906,17 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
             ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
             ctx.fill();
             ctx.stroke();
+
+            const pxH = Math.max(9.5, t.height * view.zoom);
+            ctx.save();
+            ctx.translate(sp.x, sp.y);
+            if (t.rotation) ctx.rotate((-t.rotation * Math.PI) / 180);
+            ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'bottom';
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
+            ctx.fillText(t.text, 4, 0);
+            ctx.restore();
           }
 
           // Vector guide line from base to target
@@ -3513,6 +3649,11 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     extendDistance,
     rectDimSpec,
     circleDimSpec,
+    ellipseDimSpec,
+    leaderSpec,
+    pendingLeader,
+    textSpec,
+    pendingText,
     activeLayerId,
     theme,
     mapConfig,

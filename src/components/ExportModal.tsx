@@ -154,6 +154,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         lines,
         polylines,
         polygons,
+        texts,
         layers,
         encoding: shpEncoding
       });

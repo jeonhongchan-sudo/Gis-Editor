@@ -73,7 +73,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ onClose, onCreateSampleDat
               <span>2. 계층형 편집 도구 및 정밀 스냅(Snap)</span>
             </div>
             <p>
-              • <strong>계층형 툴바</strong>: 좌측 도구창은 <strong>선택·이동·스냅</strong> 기본 도구와 <strong>그리기</strong>(연속선·직선·사각형·원·타원·다각형·지시선), <strong>편집</strong>(객체이동·옵셋·끊기·자르기·연장·결합), <strong>좌표</strong>(좌표입력·측점추가), <strong>레이어</strong>, <strong>폰트</strong> 메뉴로 깔끔하게 묶여 있습니다.
+              • <strong>계층형 툴바</strong>: 좌측 도구창은 <strong>선택·이동·스냅</strong> 기본 도구와 <strong>그리기</strong>(연속선·직선·사각형·원·타원·다각형선·인출선·문자), <strong>편집</strong>(객체이동·옵셋·끊기·자르기·연장·결합), <strong>좌표</strong>(좌표입력·측점추가·거리측정), <strong>레이어</strong>, <strong>폰트</strong> 메뉴로 깔끔하게 묶여 있습니다.
             </p>
             <p>
               • <strong>다중 선택 및 실행취소</strong>: 영역 선택 또는 개체 추가 클릭으로 여러 개체를 동시에 선택할 수 있으며, 상단 <strong>실행취소 / 다시실행</strong> 버튼으로 작업을 되돌릴 수 있습니다.

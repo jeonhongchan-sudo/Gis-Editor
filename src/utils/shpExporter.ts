@@ -4,7 +4,7 @@
  */
 
 import JSZip from 'jszip';
-import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, Point2D } from '../types/cad';
+import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, Point2D } from '../types/cad';
 
 interface ShpFeaturePoint {
   x: number;
@@ -311,6 +311,7 @@ export interface SHPExportBundleOptions {
   lines: CADLine[];
   polylines: CADPolyline[];
   polygons: CADPolygon[];
+  texts?: CADText[];
   layers: CADLayer[];
   encoding?: 'utf-8' | 'euc-kr';
 }
@@ -392,7 +393,7 @@ function packCustomDbfFields(
  * Export CAD data as complete ESRI Shapefile ZIP bundle with .shp, .shx, .dbf, and .prj
  */
 export async function exportToShapefileZip(options: SHPExportBundleOptions): Promise<Blob> {
-  const { points, lines, polylines, polygons, layers, encoding = 'euc-kr' } = options;
+  const { points, lines, polylines, polygons, texts = [], layers, encoding = 'euc-kr' } = options;
   const zip = new JSZip();
 
   // .cpg content
@@ -405,9 +406,10 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
     return id || '0';
   };
 
-  // 1. Export Points layer if valid points exist
+  // 1. Export Points & standalone CAD Texts layer if valid features exist
   const validPoints = points.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
-  if (validPoints.length > 0) {
+  const validTexts = texts.filter(t => Number.isFinite(t.x) && Number.isFinite(t.y) && String(t.text || '').trim() !== '');
+  if (validPoints.length > 0 || validTexts.length > 0) {
     const standardPointKeysLower = new Set([
       'id', 'textstring', 'textheight', 'height', 'rotation', 'name', 'title',
       'layer', 'layerid', 'color', 'marker-color', 'stroke', 'stroke-width',
@@ -424,6 +426,19 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
         });
       }
     });
+    validTexts.forEach(t => {
+      if (t.attributes) {
+        Object.keys(t.attributes).forEach(k => {
+          const trimmed = k.trim();
+          if (trimmed && !standardPointKeysLower.has(trimmed.toLowerCase())) {
+            customPtFieldRawKeysSet.add(trimmed);
+          }
+        });
+      }
+    });
+    if (validTexts.length > 0) {
+      customPtFieldRawKeysSet.add('DXF_TYPE');
+    }
 
     const standardPtDbfFields: { name: string; type: 'C' | 'N'; length: number; decimals: number }[] = [
       { name: 'ID', type: 'N', length: 10, decimals: 0 },
@@ -470,6 +485,36 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
         y: p.y,
         properties: props
       };
+    });
+
+    validTexts.forEach((t, tIdx) => {
+      const a = t.attributes || {};
+      const textHeightVal = Number.isFinite(t.height) && t.height > 0 ? t.height : 1;
+      const rotationVal = Number.isFinite(t.rotation) ? Number(Number(t.rotation).toFixed(4)) : 0;
+
+      const props: Record<string, string | number> = {
+        ID: validPoints.length + tIdx + 1,
+        TEXTSTRING: String(t.text).trim(),
+        TEXTHEIGHT: textHeightVal,
+        ROTATION: rotationVal,
+        LAYER: getLayerName(t.layerId),
+        Z: 0
+      };
+
+      customPtKeyMappings.forEach(({ rawKey, dbfName }) => {
+        if (rawKey.trim().toUpperCase() === 'DXF_TYPE') {
+          props[dbfName] = a.DXF_TYPE !== undefined && a.DXF_TYPE !== '' ? a.DXF_TYPE : 'TEXT';
+        } else {
+          const val = a[rawKey];
+          props[dbfName] = val !== undefined && val !== null ? val : '';
+        }
+      });
+
+      ptFeatures.push({
+        x: t.x,
+        y: t.y,
+        properties: props
+      });
     });
 
     const { shp, shx } = createPointShpAndShx(ptFeatures);
