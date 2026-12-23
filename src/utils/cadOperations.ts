@@ -1994,3 +1994,271 @@ export function computeOffsetOperation(
     }
   };
 }
+
+export function normalizeRotationDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  const wrapped = ((deg % 360) + 360) % 360;
+  const rounded = Math.round(wrapped * 10000) / 10000;
+  return rounded >= 360 || Math.abs(rounded) < 1e-6 ? 0 : rounded;
+}
+
+export function rotatePointAroundBase(pt: Point2D, base: Point2D, angleDeg: number): Point2D {
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = pt.x - base.x;
+  const dy = pt.y - base.y;
+  const next: Point2D = {
+    ...pt,
+    x: base.x + dx * cos - dy * sin,
+    y: base.y + dx * sin + dy * cos
+  };
+  return next;
+}
+
+/**
+ * Computes the bounding-box center of the selected (unlocked) entities for numeric rotation when no base point is picked.
+ */
+export function computeSelectionCenter(
+  selectedIds: string[],
+  entities: {
+    points: CADPoint[];
+    lines: CADLine[];
+    polylines: CADPolyline[];
+    polygons: CADPolygon[];
+    texts: CADText[];
+  }
+): Point2D | null {
+  if (selectedIds.length === 0) return null;
+  const idSet = new Set(selectedIds);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const include = (x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (const pt of entities.points) if (idSet.has(pt.id)) include(pt.x, pt.y);
+  for (const t of entities.texts) if (idSet.has(t.id)) include(t.x, t.y);
+  for (const ln of entities.lines) {
+    if (!idSet.has(ln.id)) continue;
+    include(ln.start.x, ln.start.y);
+    include(ln.end.x, ln.end.y);
+  }
+  for (const pl of entities.polylines) {
+    if (!idSet.has(pl.id)) continue;
+    for (const p of pl.points) include(p.x, p.y);
+  }
+  for (const pg of entities.polygons) {
+    if (!idSet.has(pg.id)) continue;
+    for (const p of pg.points) include(p.x, p.y);
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+}
+
+/**
+ * Rotates selected CAD entities around `basePoint` (or each text/point's own anchor when `inPlace` is true)
+ * by `angleDeg` degrees (CCW positive, matching AutoCAD convention).
+ * Locked layers are skipped safely.
+ */
+export function rotateEntitiesAroundBase(
+  selectedIds: string[],
+  basePoint: Point2D,
+  angleDeg: number,
+  entities: {
+    points: CADPoint[];
+    lines: CADLine[];
+    polylines: CADPolyline[];
+    polygons: CADPolygon[];
+    texts: CADText[];
+    layers: CADLayer[];
+  },
+  options?: { inPlace?: boolean }
+): { mutation: CADGeometryMutation | null; rotatedCount: number; skippedLockedCount: number; error?: string } {
+  if (!Number.isFinite(angleDeg)) {
+    return { mutation: null, rotatedCount: 0, skippedLockedCount: 0, error: '유효한 회전 각도(°)를 입력해 주세요.' };
+  }
+  const normalizedDelta = ((angleDeg % 360) + 360) % 360;
+  if (normalizedDelta <= 1e-6 || Math.abs(normalizedDelta - 360) <= 1e-6) {
+    return { mutation: null, rotatedCount: 0, skippedLockedCount: 0, error: '회전 각도가 0°입니다.' };
+  }
+  if (selectedIds.length === 0) {
+    return { mutation: null, rotatedCount: 0, skippedLockedCount: 0, error: '먼저 회전할 객체를 선택해 주세요.' };
+  }
+
+  const inPlace = Boolean(options?.inPlace);
+  const idSet = new Set(selectedIds);
+  const layerMap = new Map(entities.layers.map(l => [l.id, l]));
+  let skippedLockedCount = 0;
+
+  const upsertPoints: CADPoint[] = [];
+  const upsertLines: CADLine[] = [];
+  const upsertPolylines: CADPolyline[] = [];
+  const upsertPolygons: CADPolygon[] = [];
+  const upsertTexts: CADText[] = [];
+
+  for (const pt of entities.points) {
+    if (!idSet.has(pt.id)) continue;
+    if (layerMap.get(pt.layerId)?.locked) {
+      skippedLockedCount++;
+      continue;
+    }
+    const nextPos = inPlace ? { x: pt.x, y: pt.y } : rotatePointAroundBase(pt, basePoint, angleDeg);
+    const prevAttrs = pt.attributes || {};
+    const rawRot = Number(prevAttrs.ROTATION ?? prevAttrs.rotation ?? 0);
+    const baseRot = Number.isFinite(rawRot) ? rawRot : 0;
+    const nextRot = normalizeRotationDeg(baseRot + angleDeg);
+    const nextAttrs: Record<string, string | number> = { ...prevAttrs, ROTATION: nextRot };
+    if ('rotation' in prevAttrs) nextAttrs.rotation = nextRot;
+    upsertPoints.push({
+      ...pt,
+      x: nextPos.x,
+      y: nextPos.y,
+      attributes: nextAttrs
+    });
+  }
+
+  for (const ln of entities.lines) {
+    if (!idSet.has(ln.id)) continue;
+    if (layerMap.get(ln.layerId)?.locked) {
+      skippedLockedCount++;
+      continue;
+    }
+    const pivot = inPlace
+      ? { x: (ln.start.x + ln.end.x) / 2, y: (ln.start.y + ln.end.y) / 2 }
+      : basePoint;
+    upsertLines.push({
+      ...ln,
+      start: rotatePointAroundBase(ln.start, pivot, angleDeg),
+      end: rotatePointAroundBase(ln.end, pivot, angleDeg)
+    });
+  }
+
+  for (const pl of entities.polylines) {
+    if (!idSet.has(pl.id)) continue;
+    if (layerMap.get(pl.layerId)?.locked) {
+      skippedLockedCount++;
+      continue;
+    }
+    let pivot = basePoint;
+    if (inPlace && pl.points.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      for (const p of pl.points) {
+        sx += p.x;
+        sy += p.y;
+      }
+      pivot = { x: sx / pl.points.length, y: sy / pl.points.length };
+    }
+    let nextAttrs = pl.attributes;
+    if (pl.attributes && (pl.attributes.CIR_CX !== undefined || pl.attributes.CIR_CY !== undefined)) {
+      const cx = Number(pl.attributes.CIR_CX);
+      const cy = Number(pl.attributes.CIR_CY);
+      if (Number.isFinite(cx) && Number.isFinite(cy)) {
+        const rc = rotatePointAroundBase({ x: cx, y: cy }, pivot, angleDeg);
+        nextAttrs = {
+          ...pl.attributes,
+          CIR_CX: Number(rc.x.toFixed(4)),
+          CIR_CY: Number(rc.y.toFixed(4))
+        };
+      }
+    }
+    upsertPolylines.push({
+      ...pl,
+      ...(nextAttrs ? { attributes: nextAttrs } : {}),
+      points: pl.points.map(p => rotatePointAroundBase(p, pivot, angleDeg))
+    });
+  }
+
+  for (const pg of entities.polygons) {
+    if (!idSet.has(pg.id)) continue;
+    if (layerMap.get(pg.layerId)?.locked) {
+      skippedLockedCount++;
+      continue;
+    }
+    let pivot = basePoint;
+    if (inPlace && pg.points.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      for (const p of pg.points) {
+        sx += p.x;
+        sy += p.y;
+      }
+      pivot = { x: sx / pg.points.length, y: sy / pg.points.length };
+    }
+    upsertPolygons.push({
+      ...pg,
+      points: pg.points.map(p => rotatePointAroundBase(p, pivot, angleDeg))
+    });
+  }
+
+  for (const t of entities.texts) {
+    if (!idSet.has(t.id)) continue;
+    if (layerMap.get(t.layerId)?.locked) {
+      skippedLockedCount++;
+      continue;
+    }
+    const nextPos = inPlace ? { x: t.x, y: t.y } : rotatePointAroundBase({ x: t.x, y: t.y }, basePoint, angleDeg);
+    const prevAttrs = t.attributes;
+    const rawAttrRot = prevAttrs ? Number(prevAttrs.ROTATION ?? prevAttrs.rotation) : NaN;
+    const baseRot = Number.isFinite(t.rotation) ? (t.rotation as number) : (Number.isFinite(rawAttrRot) ? rawAttrRot : 0);
+    const nextRot = normalizeRotationDeg(baseRot + angleDeg);
+    let nextAttrs = prevAttrs;
+    if (prevAttrs && ('ROTATION' in prevAttrs || 'rotation' in prevAttrs)) {
+      nextAttrs = {
+        ...prevAttrs,
+        ...('ROTATION' in prevAttrs ? { ROTATION: nextRot } : {}),
+        ...('rotation' in prevAttrs ? { rotation: nextRot } : {})
+      };
+    }
+    upsertTexts.push({
+      ...t,
+      x: nextPos.x,
+      y: nextPos.y,
+      rotation: nextRot,
+      ...(nextAttrs ? { attributes: nextAttrs } : {})
+    });
+  }
+
+  const rotatedCount =
+    upsertPoints.length +
+    upsertLines.length +
+    upsertPolylines.length +
+    upsertPolygons.length +
+    upsertTexts.length;
+
+  if (rotatedCount === 0) {
+    return {
+      mutation: null,
+      rotatedCount: 0,
+      skippedLockedCount,
+      error: skippedLockedCount > 0
+        ? '잠긴 레이어의 객체는 회전할 수 없습니다.'
+        : '회전할 수 있는 선택 객체가 없습니다.'
+    };
+  }
+
+  const lockedNote = skippedLockedCount > 0 ? ` (잠긴 레이어 ${skippedLockedCount}개 제외)` : '';
+  const modeLabel = inPlace ? '제자리 ' : '';
+  const signedStr = `${angleDeg >= 0 ? '+' : ''}${Math.round(angleDeg * 100) / 100}°`;
+  return {
+    rotatedCount,
+    skippedLockedCount,
+    mutation: {
+      deleteLineIds: [],
+      upsertLines,
+      deletePolylineIds: [],
+      upsertPolylines,
+      upsertPoints,
+      upsertPolygons,
+      upsertTexts,
+      message: `${rotatedCount}개 객체를 ${modeLabel}${signedStr} 회전했습니다.${lockedNote}`
+    }
+  };
+}
+

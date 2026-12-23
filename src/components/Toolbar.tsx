@@ -238,6 +238,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       onSelect: () => selectSubTool('move')
     },
     {
+      id: 'rotate',
+      label: '객체회전',
+      title: '객체 회전 (Rotate / RO)',
+      icon: <RotateCw className="w-4 h-4 shrink-0" />,
+      variant: 'amber',
+      isTool: 'rotate',
+      onSelect: () => selectSubTool('rotate')
+    },
+    {
       id: 'offset',
       label: '옵셋',
       title: '간격띄우기 (Offset - 평행선/도형)',
@@ -820,7 +829,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
       {/* 3. Floating Action Controls for Active Drawing (Responsive) */}
       {activePointsCount > 0 && (
-        <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-sky-400 dark:border-sky-500/70 px-2.5 py-1.5 rounded-xl shadow-xl animate-in fade-in slide-in-from-bottom-3 duration-150 w-max max-w-[96vw]">
+        <div className="absolute bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-sky-400 dark:border-sky-500/70 px-2.5 py-1.5 rounded-xl shadow-xl animate-in fade-in slide-in-from-bottom-3 duration-150 w-max max-w-[96vw]">
           <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1 whitespace-nowrap shrink-0 tabular-nums">
             <strong className="text-sky-600 dark:text-sky-400 font-semibold">{activePointsCount}</strong>점
           </span>

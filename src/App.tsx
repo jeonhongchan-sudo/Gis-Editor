@@ -4,9 +4,9 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, TextCursorInput } from 'lucide-react';
+import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, RotateCw, TextCursorInput } from 'lucide-react';
 import { distance2D } from './utils/geometry';
-import { CADGeometryMutation, OffsetTargetHit, createCirclePolyline, createEllipseByDimensions, createLeaderPolyline, createRectangleByDimensions, joinLinearEntities, moveEntitiesByDelta } from './utils/cadOperations';
+import { CADGeometryMutation, OffsetTargetHit, computeSelectionCenter, createCirclePolyline, createEllipseByDimensions, createLeaderPolyline, createRectangleByDimensions, joinLinearEntities, moveEntitiesByDelta, rotateEntitiesAroundBase } from './utils/cadOperations';
 import { forceRefreshAppFromServer } from './utils/pwaRefresh';
 import { VWorldMapLayer, VWorldOverlayConfig } from './utils/vworldTiles';
 import { LabelFontConfig, loadLabelFontConfig, saveLabelFontConfig } from './utils/labelFont';
@@ -23,7 +23,8 @@ import {
   Point2D, 
   SnapPoint, 
   ToolMode,
-  UnifiedCADData 
+  UnifiedCADData,
+  ViewMode
 } from './types/cad';
 import {
   applyLayerLineDefaults,
@@ -35,6 +36,18 @@ import { CADCanvas } from './components/CADCanvas';
 import { Toolbar } from './components/Toolbar';
 import { CoordinateBar } from './components/CoordinateBar';
 import { LayerPanel } from './components/LayerPanel';
+import { CadCommandBar, CadCommandLogEntry } from './components/CadCommandBar';
+import { OdbExportModal } from './components/OdbExportModal';
+import { CAD_COMMANDS, LispCommandKind, parseCadCommand } from './utils/cadCommands';
+import {
+  LinearLengthSummary,
+  SelectedEntityBundle,
+  collectSelectedEntities,
+  computeAllLayersVisible,
+  computeHiddenLayers,
+  computeIsolatedLayers,
+  computeLinearTotalLength
+} from './utils/lispOperations';
 import { PointTableModal } from './components/PointTableModal';
 import { AttributeEditorModal, EntityType } from './components/AttributeEditorModal';
 import { ImportModal } from './components/ImportModal';
@@ -65,6 +78,15 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('theme') as 'light' | 'dark') || 'dark';
   });
+
+  // Display / Working Mode (GIS vs CAD)
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    return localStorage.getItem('view_mode') === 'cad' ? 'cad' : 'gis';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('view_mode', viewMode);
+  }, [viewMode]);
 
   // VWorld Background Map Overlay Config
   const [mapConfig, setMapConfig] = useState<VWorldOverlayConfig>(() => {
@@ -230,6 +252,8 @@ export default function App() {
   const [extendDistanceInput, setExtendDistanceInput] = useState<string>('1');
   const [moveDxInput, setMoveDxInput] = useState<string>('0');
   const [moveDyInput, setMoveDyInput] = useState<string>('0');
+  const [rotateAngleInput, setRotateAngleInput] = useState<string>('90');
+  const [rotateInPlace, setRotateInPlace] = useState<boolean>(false);
   const [offsetDistanceInput, setOffsetDistanceInput] = useState<string>('1');
   const [offsetTarget, setOffsetTarget] = useState<OffsetTargetHit | null>(null);
   const [rectWidthInput, setRectWidthInput] = useState<string>('');
@@ -282,6 +306,25 @@ export default function App() {
       if (cadToastTimerRef.current) clearTimeout(cadToastTimerRef.current);
     };
   }, []);
+
+  // CAD Mode Command Line state
+  const cadCmdInputRef = useRef<HTMLInputElement | null>(null);
+  const cadCmdLogIdRef = useRef(1);
+  const [cadCmdInput, setCadCmdInput] = useState('');
+  const [cadCmdHistory, setCadCmdHistory] = useState<CadCommandLogEntry[]>([]);
+  const [lastCadCommand, setLastCadCommand] = useState<string>('');
+
+  const appendCadCmdLog = useCallback((text: string, kind: CadCommandLogEntry['kind']) => {
+    const id = cadCmdLogIdRef.current++;
+    setCadCmdHistory(prev => [...prev.slice(-79), { id, text, kind }]);
+  }, []);
+
+  // LISP interactive command state (EN / EF / ODB / LLP)
+  const [pendingLispCmd, setPendingLispCmd] = useState<Exclude<LispCommandKind, 'an'> | null>(null);
+  const prevMultiSelectRef = useRef<boolean>(false);
+  const [odbBundle, setOdbBundle] = useState<SelectedEntityBundle | null>(null);
+  const [llpResult, setLlpResult] = useState<LinearLengthSummary | null>(null);
+  const executePendingLispRef = useRef<(() => void) | null>(null);
 
   // Active Drawing State
   const [activePoints, setActivePoints] = useState<Point2D[]>([]);
@@ -430,7 +473,18 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
+      const targetTag = (e.target as HTMLElement).tagName;
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT') return;
+      if (e.key === 'F3') {
+        e.preventDefault();
+        setSnapEnabled(prev => {
+          const next = !prev;
+          showCadToast(`자석 스냅(OSNAP): ${next ? '켜짐' : '꺼짐'}`);
+          if (viewMode === 'cad') appendCadCmdLog(`OSNAP: ${next ? 'ON' : 'OFF'}`, 'ok');
+          return next;
+        });
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo(); else handleUndo();
@@ -445,11 +499,24 @@ export default function App() {
         setPendingTextPlacement(null);
         setPendingTextValue('');
         setSelectedEntityIds([]);
+        if (pendingLispCmd !== null) {
+          setPendingLispCmd(null);
+          setMultiSelectMode(prevMultiSelectRef.current);
+          appendCadCmdLog(`${pendingLispCmd.toUpperCase()} 취소`, 'info');
+        }
+        setLlpResult(null);
       } else if (e.key === 'Enter') {
+        if (pendingLispCmd !== null) {
+          e.preventDefault();
+          executePendingLispRef.current?.();
+          return;
+        }
         if (tool === 'join') {
           handleExecuteJoin();
         } else if (tool === 'move') {
           handleExecuteNumericMove();
+        } else if (tool === 'rotate') {
+          handleExecuteNumericRotate();
         } else if (tool === 'rectangle' && activePoints.length === 1 && rectDimSpec) {
           handleCreateRectangleByDimension();
         } else if (tool === 'circle' && activePoints.length === 1 && circleDimSpec) {
@@ -471,6 +538,17 @@ export default function App() {
         setSelectedEntityIds(allIds);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedEntityIds.length > 0) handleDeleteSelected();
+      } else if (
+        viewMode === 'cad' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (/^[a-zA-Z?]$/.test(e.key))
+      ) {
+        // In CAD mode, typing a letter directly routes to the docked AutoCAD command bar
+        e.preventDefault();
+        setCadCmdInput(e.key.toUpperCase());
+        cadCmdInputRef.current?.focus();
       } else if (e.key.toLowerCase() === 'z') {
         lastKeySequenceRef.current = { key: 'z', time: Date.now() };
       } else if (e.key.toLowerCase() === 'e') {
@@ -482,7 +560,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec]);
+  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec, viewMode, showCadToast, appendCadCmdLog, pendingLispCmd, rotateAngleInput, rotateInPlace]);
 
   const saveEntityToDb = async (type: 'points'|'lines'|'polylines'|'polygons'|'texts', data: any) => {
     try {
@@ -645,12 +723,16 @@ export default function App() {
     setPendingLeaderText('');
     setPendingTextPlacement(null);
     setPendingTextValue('');
+    if (pendingLispCmd !== null && nextTool !== 'select') {
+      setPendingLispCmd(null);
+      setMultiSelectMode(prevMultiSelectRef.current);
+    }
     if (nextTool === 'join') {
       const validLineIds = new Set([...lines.map(l => l.id), ...polylines.filter(pl => !pl.isClosed).map(pl => pl.id)]);
       setSelectedEntityIds(prev => prev.filter(id => validLineIds.has(id)));
     }
     setTool(nextTool);
-  }, [lines, polylines]);
+  }, [lines, polylines, pendingLispCmd]);
 
   const handleCreateRectangleByDimension = async () => {
     const w = parseFloat(rectWidthInput);
@@ -801,6 +883,34 @@ export default function App() {
     }
     await applyGeometryMutation('객체 이동 (Move)', mutation);
     setActivePoints([]);
+  };
+
+  const handleExecuteNumericRotate = async (overrideAngleDeg?: number, overrideInPlace?: boolean) => {
+    const rawAngle = overrideAngleDeg !== undefined
+      ? overrideAngleDeg
+      : (rotateAngleInput.trim() === '' ? 0 : parseFloat(rotateAngleInput));
+    const useInPlace = overrideInPlace !== undefined ? overrideInPlace : rotateInPlace;
+    const base =
+      activePoints.length > 0
+        ? activePoints[0]
+        : computeSelectionCenter(selectedEntityIds, { points, lines, polylines, polygons, texts }) || { x: 0, y: 0 };
+    const { mutation, error } = rotateEntitiesAroundBase(
+      selectedEntityIds,
+      base,
+      rawAngle,
+      { points, lines, polylines, polygons, texts, layers },
+      { inPlace: useInPlace }
+    );
+    if (error || !mutation) {
+      showCadToast(error || '회전할 수 없습니다.');
+      return;
+    }
+    await applyGeometryMutation('객체 회전 (Rotate)', mutation);
+    setActivePoints([]);
+    if (mutation.message) {
+      showCadToast(mutation.message);
+      appendCadCmdLog(mutation.message, 'ok');
+    }
   };
 
   const handleDeleteSelected = async () => {
@@ -1319,6 +1429,532 @@ export default function App() {
     setActiveSnap(snap);
   }, []);
 
+  const persistLayerVisibilities = useCallback(async (nextLayers: CADLayer[]) => {
+    setLayers(nextLayers);
+    if (currentProjectId !== null) {
+      await Promise.all(
+        nextLayers.map(l => db.layers.where('id').equals(l.id).modify({ visible: l.visible }))
+      );
+    }
+  }, [currentProjectId]);
+
+  const executeLispOnSelection = useCallback(async (
+    cmd: Exclude<LispCommandKind, 'an'>,
+    ids: string[]
+  ) => {
+    const bundle = collectSelectedEntities(ids, { points, lines, polylines, polygons, texts });
+    if (bundle.totalCount === 0) {
+      const msg = `${cmd.toUpperCase()}: 선택된 객체가 없습니다.`;
+      appendCadCmdLog(msg, 'error');
+      showCadToast(msg);
+      return;
+    }
+
+    if (cmd === 'en') {
+      const nextLayers = computeIsolatedLayers(layers, bundle.layerIds);
+      await persistLayerVisibilities(nextLayers);
+      setSelectedEntityIds([]);
+      const visibleCount = nextLayers.filter(l => l.visible).length;
+      const msg = `EN 완료: 선택한 ${bundle.layerIds.size}개 레이어만 표시 (표시 ${visibleCount}/${nextLayers.length})`;
+      appendCadCmdLog(msg, 'ok');
+      showCadToast(msg);
+      return;
+    }
+
+    if (cmd === 'ef') {
+      const nextLayers = computeHiddenLayers(layers, bundle.layerIds);
+      await persistLayerVisibilities(nextLayers);
+      setSelectedEntityIds([]);
+      const msg = `EF 완료: 선택한 ${bundle.layerIds.size}개 레이어를 숨겼습니다.`;
+      appendCadCmdLog(msg, 'ok');
+      showCadToast(msg);
+      return;
+    }
+
+    if (cmd === 'odb') {
+      setOdbBundle(bundle);
+      appendCadCmdLog(`ODB: ${bundle.totalCount}개 객체 선택됨 · SHP(.zip) / DXF 형식 선택`, 'ok');
+      return;
+    }
+
+    if (cmd === 'llp') {
+      const summary = computeLinearTotalLength(ids, { points, lines, polylines, polygons, texts });
+      if (summary.totalLinearCount === 0) {
+        const msg = 'LLP: 선택된 선형 객체(직선·연속선·폴리곤)가 없습니다.';
+        appendCadCmdLog(msg, 'error');
+        showCadToast(msg);
+        return;
+      }
+      setLlpResult(summary);
+      const parts: string[] = [];
+      if (summary.lineCount > 0) parts.push(`직선 ${summary.lineCount}`);
+      if (summary.polylineCount > 0) parts.push(`연속선 ${summary.polylineCount}`);
+      if (summary.polygonCount > 0) parts.push(`폴리곤 ${summary.polygonCount}`);
+      const msg = `LLP 총 연장: ${summary.totalLength.toFixed(3)} m (${parts.join(', ')})`;
+      appendCadCmdLog(msg, 'ok');
+      showCadToast(msg);
+    }
+  }, [points, lines, polylines, polygons, texts, layers, persistLayerVisibilities, appendCadCmdLog, showCadToast]);
+
+  const finishPendingLisp = useCallback(async () => {
+    if (!pendingLispCmd) return;
+    const cmd = pendingLispCmd;
+    if (selectedEntityIds.length === 0) {
+      const msg = `${cmd.toUpperCase()}: 객체를 먼저 선택하세요 (ESC 취소).`;
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+      return;
+    }
+    setPendingLispCmd(null);
+    setMultiSelectMode(prevMultiSelectRef.current);
+    await executeLispOnSelection(cmd, selectedEntityIds);
+  }, [pendingLispCmd, selectedEntityIds, executeLispOnSelection, appendCadCmdLog, showCadToast]);
+
+  executePendingLispRef.current = () => {
+    void finishPendingLisp();
+  };
+
+  const cancelPendingLisp = useCallback(() => {
+    if (pendingLispCmd) {
+      appendCadCmdLog(`${pendingLispCmd.toUpperCase()} 취소`, 'info');
+    }
+    setPendingLispCmd(null);
+    setMultiSelectMode(prevMultiSelectRef.current);
+  }, [pendingLispCmd, appendCadCmdLog]);
+
+  const startOrExecuteLisp = useCallback(async (cmd: LispCommandKind) => {
+    setLlpResult(null);
+    if (cmd === 'an') {
+      const nextLayers = computeAllLayersVisible(layers);
+      await persistLayerVisibilities(nextLayers);
+      setPendingLispCmd(null);
+      const msg = `AN 완료: 모든 레이어(${nextLayers.length}개)를 표시했습니다.`;
+      appendCadCmdLog(msg, 'ok');
+      showCadToast(msg);
+      return;
+    }
+
+    // Noun-verb: if entities are already selected, execute right away
+    if (selectedEntityIds.length > 0 && pendingLispCmd === null) {
+      await executeLispOnSelection(cmd, selectedEntityIds);
+      return;
+    }
+
+    // Verb-noun: switch to multi-select mode and wait for Enter
+    prevMultiSelectRef.current = multiSelectMode;
+    setPendingLispCmd(cmd);
+    setTool('select');
+    setMultiSelectMode(true);
+    const labelMap: Record<Exclude<LispCommandKind, 'an'>, string> = {
+      en: 'EN: 남길 레이어의 객체를 선택(다중 가능) 후 Enter를 누르세요.',
+      ef: 'EF: 숨길 레이어의 객체를 선택(다중 가능) 후 Enter를 누르세요.',
+      odb: 'ODB: 내보낼 객체를 선택(다중 가능) 후 Enter를 누르세요.',
+      llp: 'LLP: 길이를 계산할 선형 객체를 선택(다중 가능) 후 Enter를 누르세요.'
+    };
+    appendCadCmdLog(labelMap[cmd], 'info');
+    showCadToast(labelMap[cmd]);
+  }, [layers, persistLayerVisibilities, selectedEntityIds, pendingLispCmd, multiSelectMode, executeLispOnSelection, appendCadCmdLog, showCadToast]);
+
+  const cadPromptHint = useMemo(() => {
+    if (pendingLispCmd === 'en') {
+      return `EN: 남길 레이어 객체 선택(${selectedEntityIds.length}개) 후 Enter`;
+    }
+    if (pendingLispCmd === 'ef') {
+      return `EF: 숨길 레이어 객체 선택(${selectedEntityIds.length}개) 후 Enter`;
+    }
+    if (pendingLispCmd === 'odb') {
+      return `ODB: 내보낼 객체 선택(${selectedEntityIds.length}개) 후 Enter`;
+    }
+    if (pendingLispCmd === 'llp') {
+      return `LLP: 길이 계산할 선형 객체 선택(${selectedEntityIds.length}개) 후 Enter`;
+    }
+    if (tool === 'line') {
+      return activePoints.length === 0 ? '시작점 클릭 또는 X,Y 좌표 입력' : '다음 점 클릭 또는 @dX,dY 입력';
+    }
+    if (tool === 'polyline' || tool === 'polygon') {
+      return activePoints.length === 0 ? '시작점 클릭 또는 X,Y 좌표 입력' : '다음 점 클릭 (Enter 완료) 또는 @dX,dY';
+    }
+    if (tool === 'measure') {
+      return activePoints.length === 0 ? '측정 시작점 클릭 또는 X,Y' : '다음 점 클릭 (Enter 완료)';
+    }
+    if (tool === 'offset') {
+      return offsetTarget ? '띄울 방향(좌/우·안/밖) 클릭' : '간격(m) 입력(예: 2.5) 후 객체 클릭';
+    }
+    if (tool === 'extend') {
+      return extendMode === 'distance' ? '연장 거리(m) 입력 후 끝점 클릭' : '연장할 객체 클릭';
+    }
+    if (tool === 'move') {
+      return activePoints.length === 0 ? '기준점 클릭 또는 X,Y 좌표' : '목표점 클릭 또는 @dX,dY';
+    }
+    if (tool === 'rotate') {
+      return activePoints.length === 0 ? '회전 기준점 클릭 또는 각도(°) 입력' : '회전 방향 클릭 또는 각도(°) 입력';
+    }
+    if (tool === 'point') {
+      return '측점 위치 클릭 또는 X,Y 좌표 입력';
+    }
+    if (tool === 'text') {
+      return '문자 위치 클릭 또는 X,Y 좌표 입력';
+    }
+    return '명령어 입력 (L, PL, REC, C, M, RO, O, TR, EX, T, ZE, EN, EF, AN, ODB, LLP)';
+  }, [pendingLispCmd, selectedEntityIds.length, tool, activePoints.length, offsetTarget, extendMode]);
+
+  const handleCancelFromCommand = useCallback(() => {
+    setActivePoints([]);
+    setOffsetTarget(null);
+    setPendingLeader(null);
+    setPendingLeaderText('');
+    setPendingTextPlacement(null);
+    setPendingTextValue('');
+    setSelectedEntityIds([]);
+    if (pendingLispCmd !== null) {
+      setPendingLispCmd(null);
+      setMultiSelectMode(prevMultiSelectRef.current);
+    }
+    setLlpResult(null);
+    appendCadCmdLog('취소됨', 'info');
+  }, [appendCadCmdLog, pendingLispCmd]);
+
+  const handleRunCadCommand = useCallback(async (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    setCadCmdInput('');
+
+    // Empty Enter / Space: finish pending LISP, active tool action, or repeat last command
+    if (!trimmed) {
+      if (pendingLispCmd !== null) {
+        await finishPendingLisp();
+        return;
+      }
+      if (tool === 'join') {
+        await handleExecuteJoin();
+        return;
+      }
+      if (tool === 'move' && activePoints.length === 0 && (parseFloat(moveDxInput) !== 0 || parseFloat(moveDyInput) !== 0)) {
+        await handleExecuteNumericMove();
+        return;
+      }
+      if (tool === 'rotate' && selectedEntityIds.length > 0) {
+        await handleExecuteNumericRotate();
+        return;
+      }
+      if (tool === 'rectangle' && activePoints.length === 1 && rectDimSpec) {
+        await handleCreateRectangleByDimension();
+        return;
+      }
+      if (tool === 'circle' && activePoints.length === 1 && circleDimSpec) {
+        await handleCreateCircleByDimension();
+        return;
+      }
+      if (tool === 'ellipse' && activePoints.length === 1 && ellipseDimSpec) {
+        await handleCreateEllipseByDimension();
+        return;
+      }
+      if (activePoints.length >= 2 && (tool === 'polyline' || tool === 'polygon' || tool === 'measure')) {
+        await handleFinishDrawing();
+        return;
+      }
+      if (lastCadCommand) {
+        await handleRunCadCommand(lastCadCommand);
+      }
+      return;
+    }
+
+    appendCadCmdLog(trimmed, 'cmd');
+    const { action, error } = parseCadCommand(trimmed);
+    if (!action) {
+      const msg = error || `알 수 없는 명령어: "${trimmed}"`;
+      appendCadCmdLog(msg, 'error');
+      showCadToast(msg);
+      return;
+    }
+
+    if (action.type !== 'clearHistory' && action.type !== 'cancel' && action.type !== 'param' && action.type !== 'coord' && action.type !== 'toggleHelp') {
+      setLastCadCommand(trimmed);
+    }
+
+    switch (action.type) {
+      case 'tool': {
+        handleSelectTool(action.tool);
+        if (action.tool === 'offset' && action.numericArg !== undefined && action.numericArg > 0) {
+          setOffsetDistanceInput(String(action.numericArg));
+        } else if (action.tool === 'extend' && action.numericArg !== undefined && action.numericArg > 0) {
+          setExtendMode('distance');
+          setExtendDistanceInput(String(action.numericArg));
+        } else if (action.tool === 'rotate' && action.numericArg !== undefined) {
+          setRotateAngleInput(String(action.numericArg));
+          if (selectedEntityIds.length > 0) {
+            await handleExecuteNumericRotate(action.numericArg);
+            break;
+          }
+        }
+        appendCadCmdLog(`${action.label} 실행`, 'ok');
+        break;
+      }
+      case 'erase': {
+        if (selectedEntityIds.length > 0) {
+          const count = selectedEntityIds.length;
+          await handleDeleteSelected();
+          appendCadCmdLog(`선택 객체 ${count}개 삭제`, 'ok');
+        } else {
+          handleSelectTool('erase');
+          appendCadCmdLog('ERASE: 삭제할 객체를 클릭하세요.', 'ok');
+        }
+        break;
+      }
+      case 'lisp': {
+        await startOrExecuteLisp(action.cmd);
+        break;
+      }
+      case 'zoomExtents': {
+        handleZoomExtents();
+        appendCadCmdLog('전체 맞춤 (ZOOM Extents)', 'ok');
+        break;
+      }
+      case 'undo': {
+        handleUndo();
+        appendCadCmdLog('실행 취소 (UNDO)', 'ok');
+        break;
+      }
+      case 'redo': {
+        handleRedo();
+        appendCadCmdLog('다시 실행 (REDO)', 'ok');
+        break;
+      }
+      case 'cancel': {
+        handleCancelFromCommand();
+        break;
+      }
+      case 'toggleLayer': {
+        setFontPanelOpen(false);
+        setShowLayerPanel(prev => !prev);
+        appendCadCmdLog('레이어 패널 전환', 'ok');
+        break;
+      }
+      case 'toggleFont': {
+        setShowLayerPanel(false);
+        setFontPanelOpen(prev => !prev);
+        appendCadCmdLog('폰트 패널 전환', 'ok');
+        break;
+      }
+      case 'toggleSnap': {
+        setSnapEnabled(prev => {
+          const next = !prev;
+          showCadToast(`자석 스냅(OSNAP): ${next ? '켜짐' : '꺼짐'}`);
+          appendCadCmdLog(`OSNAP: ${next ? 'ON' : 'OFF'}`, 'ok');
+          return next;
+        });
+        break;
+      }
+      case 'openAttributes': {
+        setAttributeTargetIds(undefined);
+        setShowAttributeModal(true);
+        appendCadCmdLog('속성 편집기 열기', 'ok');
+        break;
+      }
+      case 'openTable': {
+        setShowTableModal(true);
+        appendCadCmdLog('측점 표 열기', 'ok');
+        break;
+      }
+      case 'openImport': {
+        setShowImportModal(true);
+        appendCadCmdLog('파일 불러오기 열기', 'ok');
+        break;
+      }
+      case 'openExport': {
+        setShowExportModal(true);
+        appendCadCmdLog('파일 내보내기 열기', 'ok');
+        break;
+      }
+      case 'setViewMode': {
+        setViewMode(action.mode);
+        appendCadCmdLog(`${action.mode.toUpperCase()} 모드 전환`, 'ok');
+        showCadToast(
+          action.mode === 'cad'
+            ? 'CAD 모드: 마커 숨김 · 원본 글자 높이·각도·정렬·색상 반영'
+            : 'GIS 모드: 측점 마커 및 라벨 겹침 회피 표시'
+        );
+        break;
+      }
+      case 'toggleHelp': {
+        const list = CAD_COMMANDS.map(c => c.aliases[0]).join(', ');
+        appendCadCmdLog(`단축어: ${list} / 좌표: X,Y 또는 @dX,dY`, 'info');
+        showCadToast('주요 단축어: L, PL, REC, C, EL, T, LE, PO, M, O, TR, EX, BR, J, E, DI, ZE, LA, OS');
+        break;
+      }
+      case 'clearHistory': {
+        setCadCmdHistory([]);
+        break;
+      }
+      case 'param': {
+        if (tool === 'offset' && action.value > 0) {
+          setOffsetDistanceInput(String(action.value));
+          appendCadCmdLog(`간격띄우기 거리: ${action.value}m`, 'ok');
+          showCadToast(`간격띄우기 간격을 ${action.value}m로 설정했습니다.`);
+        } else if (tool === 'extend' && action.value > 0) {
+          setExtendMode('distance');
+          setExtendDistanceInput(String(action.value));
+          appendCadCmdLog(`연장 거리: ${action.value}m`, 'ok');
+          showCadToast(`연장 거리를 ${action.value}m로 설정했습니다.`);
+        } else if (tool === 'circle' && action.value > 0) {
+          setCircleDimInput(String(action.value));
+          appendCadCmdLog(`원 치수: ${action.value}m`, 'ok');
+          showCadToast(`원 치수를 ${action.value}m로 설정했습니다.`);
+        } else if (tool === 'rotate') {
+          setRotateAngleInput(String(action.value));
+          if (selectedEntityIds.length > 0) {
+            await handleExecuteNumericRotate(action.value);
+          } else {
+            appendCadCmdLog(`회전 각도: ${action.value}°`, 'ok');
+            showCadToast(`회전 각도를 ${action.value}°로 설정했습니다. 객체를 먼저 선택하세요.`);
+          }
+        } else {
+          const msg = '수치 입력은 RO(회전)·O(간격띄우기)·EX(연장)·C(원) 도구에서 사용하세요.';
+          appendCadCmdLog(msg, 'info');
+          showCadToast(msg);
+        }
+        break;
+      }
+      case 'coord': {
+        let targetPt: Point2D;
+        if (action.relative) {
+          if (activePoints.length === 0) {
+            const msg = '상대좌표(@dX,dY)는 먼저 기준점이 필요합니다.';
+            appendCadCmdLog(msg, 'error');
+            showCadToast(msg);
+            break;
+          }
+          const prev = activePoints[activePoints.length - 1];
+          targetPt = { x: prev.x + action.point.x, y: prev.y + action.point.y };
+        } else {
+          targetPt = action.point;
+        }
+
+        if (tool === 'point') {
+          await handleAddPoint({
+            id: `pt-${Date.now()}`,
+            name: `P${points.length + 1}`,
+            x: targetPt.x,
+            y: targetPt.y,
+            layerId: activeLayerId,
+            isSurveyNode: true
+          });
+          appendCadCmdLog(`측점 추가 (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+        } else if (tool === 'text') {
+          const rawH = parseFloat(textHeightInput);
+          const height = !textAutoSize && isFinite(rawH) && rawH > 1e-3 ? rawH : 1.5;
+          const rawRot = parseFloat(textRotationInput);
+          const rotation = isFinite(rawRot) ? rawRot : 0;
+          setPendingTextPlacement({ point: targetPt, height, rotation });
+          setPendingTextValue('');
+          appendCadCmdLog(`문자 위치 지정 (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+        } else if (tool === 'line') {
+          if (activePoints.length === 0) {
+            setActivePoints([targetPt]);
+            appendCadCmdLog(`시작점 (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+          } else {
+            await handleAddLine({
+              id: `ln-${Date.now()}`,
+              start: activePoints[0],
+              end: targetPt,
+              layerId: activeLayerId
+            });
+            setActivePoints([]);
+            appendCadCmdLog(`직선 생성 → (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+          }
+        } else if (tool === 'polyline' || tool === 'polygon' || tool === 'measure') {
+          setActivePoints(prev => [...prev, targetPt]);
+          appendCadCmdLog(`점 추가 (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+        } else if (tool === 'rectangle' || tool === 'circle' || tool === 'ellipse') {
+          setActivePoints([targetPt]);
+          appendCadCmdLog(`기준점 지정 (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+        } else if (tool === 'move') {
+          if (activePoints.length === 0) {
+            setActivePoints([targetPt]);
+            appendCadCmdLog(`이동 기준점 (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+          } else {
+            const base = activePoints[0];
+            const { mutation, error: moveErr } = moveEntitiesByDelta(
+              selectedEntityIds,
+              targetPt.x - base.x,
+              targetPt.y - base.y,
+              { points, lines, polylines, polygons, texts, layers }
+            );
+            if (moveErr || !mutation) {
+              const m = moveErr || '객체를 이동할 수 없습니다.';
+              appendCadCmdLog(m, 'error');
+              showCadToast(m);
+            } else {
+              await applyGeometryMutation('객체 이동 (Move)', mutation);
+              setActivePoints([]);
+              appendCadCmdLog(`이동 완료 → (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+            }
+          }
+        } else if (tool === 'rotate') {
+          if (activePoints.length === 0) {
+            setActivePoints([targetPt]);
+            appendCadCmdLog(`회전 기준점 (${targetPt.x.toFixed(3)}, ${targetPt.y.toFixed(3)})`, 'ok');
+          } else {
+            const base = activePoints[0];
+            const dx = targetPt.x - base.x;
+            const dy = targetPt.y - base.y;
+            if (Math.hypot(dx, dy) < 1e-6) {
+              appendCadCmdLog('기준점에서 떨어진 좌표를 입력하세요.', 'error');
+            } else {
+              const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+              await handleExecuteNumericRotate(angleDeg, false);
+            }
+          }
+        } else {
+          const msg = '좌표 입력은 L/PL/POL/PO/T/M/RO 도구에서 사용할 수 있습니다.';
+          appendCadCmdLog(msg, 'info');
+          showCadToast(msg);
+        }
+        break;
+      }
+    }
+  }, [
+    tool,
+    activePoints,
+    moveDxInput,
+    moveDyInput,
+    rectDimSpec,
+    circleDimSpec,
+    ellipseDimSpec,
+    lastCadCommand,
+    selectedEntityIds,
+    points,
+    lines,
+    polylines,
+    polygons,
+    texts,
+    layers,
+    activeLayerId,
+    textHeightInput,
+    textAutoSize,
+    textRotationInput,
+    appendCadCmdLog,
+    showCadToast,
+    handleSelectTool,
+    handleZoomExtents,
+    handleUndo,
+    handleRedo,
+    handleCancelFromCommand,
+    handleFinishDrawing,
+    handleExecuteJoin,
+    handleExecuteNumericMove,
+    handleExecuteNumericRotate,
+    handleCreateRectangleByDimension,
+    handleCreateCircleByDimension,
+    handleCreateEllipseByDimension,
+    handleDeleteSelected,
+    handleAddPoint,
+    handleAddLine,
+    applyGeometryMutation,
+    pendingLispCmd,
+    finishPendingLisp,
+    startOrExecuteLisp
+  ]);
+
   return (
     <div className="relative w-screen h-screen overflow-hidden flex flex-col bg-slate-950 font-sans">
       <OfflineIndicator />
@@ -1326,6 +1962,15 @@ export default function App() {
       <CoordinateBar
         theme={theme}
         setTheme={setTheme}
+        viewMode={viewMode}
+        setViewMode={(nextMode) => {
+          setViewMode(nextMode);
+          showCadToast(
+            nextMode === 'cad'
+              ? 'CAD 모드: 마커 숨김 · 원본 글자 높이·각도·정렬·색상 반영'
+              : 'GIS 모드: 측점 마커 및 라벨 겹침 회피 표시'
+          );
+        }}
         cursorWorld={cursorWorld}
         activeSnap={activeSnap}
         pointsCount={points.length}
@@ -1341,6 +1986,7 @@ export default function App() {
       <main className="relative flex-1 w-full h-full overflow-hidden bg-slate-50 dark:bg-slate-950">
         <CADCanvas
           theme={theme}
+          viewMode={viewMode}
           tool={tool}
           breakMode={breakMode}
           extendMode={extendMode}
@@ -1391,6 +2037,62 @@ export default function App() {
         {cadToast && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-lg bg-slate-900/95 text-white border border-sky-400/70 shadow-xl text-[11px] font-semibold animate-in fade-in slide-in-from-top-2 duration-150 pointer-events-none max-w-[92vw] text-center">
             {cadToast}
+          </div>
+        )}
+
+        {/* Interactive LISP Command Bar (EN / EF / ODB / LLP) */}
+        {pendingLispCmd && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-slate-900/95 text-white border border-amber-400/90 px-3 py-1.5 rounded-xl shadow-2xl max-w-[96vw]">
+            <span className="font-mono font-bold text-[11px] px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 shrink-0">
+              {pendingLispCmd.toUpperCase()}
+            </span>
+            <span className="text-[11px] font-medium truncate">
+              {pendingLispCmd === 'en' && `남길 레이어 객체 선택 (${selectedEntityIds.length})`}
+              {pendingLispCmd === 'ef' && `숨길 레이어 객체 선택 (${selectedEntityIds.length})`}
+              {pendingLispCmd === 'odb' && `내보낼 객체 선택 (${selectedEntityIds.length})`}
+              {pendingLispCmd === 'llp' && `길이 계산할 선형 선택 (${selectedEntityIds.length})`}
+            </span>
+            <button
+              type="button"
+              onClick={() => void finishPendingLisp()}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold whitespace-nowrap shrink-0 transition"
+            >
+              완료 (Enter)
+            </button>
+            <button
+              type="button"
+              onClick={cancelPendingLisp}
+              className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-medium whitespace-nowrap shrink-0 transition"
+            >
+              취소
+            </button>
+          </div>
+        )}
+
+        {/* LLP Total Length Result Banner */}
+        {llpResult && !pendingLispCmd && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 bg-slate-900/95 text-white border border-emerald-400/80 px-3.5 py-1.5 rounded-xl shadow-2xl max-w-[96vw]">
+            <Ruler className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="text-[11px] leading-tight">
+              <span className="font-mono font-bold text-emerald-300 text-xs">
+                총 연장: {llpResult.totalLength.toFixed(3)} m
+              </span>
+              <span className="ml-2 text-slate-300">
+                {[
+                  llpResult.lineCount > 0 ? `직선 ${llpResult.lineCount}` : '',
+                  llpResult.polylineCount > 0 ? `연속선 ${llpResult.polylineCount}` : '',
+                  llpResult.polygonCount > 0 ? `폴리곤 ${llpResult.polygonCount}` : ''
+                ].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLlpResult(null)}
+              className="p-0.5 rounded text-slate-400 hover:text-white transition"
+              title="닫기"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -2099,6 +2801,95 @@ export default function App() {
           </div>
         )}
 
+        {/* CAD Rotate Floating Bar */}
+        {tool === 'rotate' && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-amber-400 dark:border-amber-500/80 px-2.5 py-1.5 rounded-xl shadow-xl max-w-[96vw]">
+            <RotateCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+              {selectedEntityIds.length}개
+            </span>
+            <div className="flex items-center gap-1">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">각도</span>
+              <input
+                type="number"
+                step="any"
+                value={rotateAngleInput}
+                onChange={e => setRotateAngleInput(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleExecuteNumericRotate();
+                  } else if (e.key === 'Escape') {
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
+                className="w-16 px-1.5 py-1 rounded-lg text-[11px] font-mono bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">°</span>
+            </div>
+            <div className="flex items-center gap-1">
+              {([-90, 90, 180] as const).map(deg => (
+                <button
+                  key={deg}
+                  type="button"
+                  disabled={selectedEntityIds.length === 0}
+                  onClick={() => {
+                    setRotateAngleInput(String(deg));
+                    handleExecuteNumericRotate(deg);
+                  }}
+                  title={`${deg > 0 ? `+${deg}` : deg}° 회전`}
+                  className={`px-1.5 py-1 rounded-lg text-[10.5px] font-mono font-semibold whitespace-nowrap transition ${
+                    selectedEntityIds.length > 0
+                      ? 'bg-slate-100 dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-slate-700 dark:text-slate-200'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  {deg > 0 ? `+${deg}°` : `${deg}°`}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setRotateInPlace(prev => !prev)}
+              title="각 문자·도형의 제자리를 기준으로 개별 회전"
+              className={`px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition ${
+                rotateInPlace
+                  ? 'bg-sky-500 text-white border-sky-500 shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+              }`}
+            >
+              제자리
+            </button>
+            <button
+              onClick={() => handleExecuteNumericRotate()}
+              disabled={selectedEntityIds.length === 0}
+              className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition ${
+                selectedEntityIds.length > 0
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+              }`}
+            >
+              <Check className="w-3 h-3" />
+              <span>회전</span>
+            </button>
+            {activePoints.length > 0 && (
+              <button
+                onClick={() => setActivePoints([])}
+                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-medium whitespace-nowrap transition"
+              >
+                기준점 취소
+              </button>
+            )}
+            <button
+              onClick={() => handleSelectTool('pan')}
+              title="종료"
+              className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 transition"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* CAD Offset Floating Bar */}
         {tool === 'offset' && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-emerald-400 dark:border-emerald-500/80 px-2.5 py-1.5 rounded-xl shadow-xl max-w-[96vw]">
@@ -2155,7 +2946,7 @@ export default function App() {
         )}
 
         {/* Floating Multi-Select Action Bar (레이어 일괄 변경 & 일괄 삭제) */}
-        {selectedEntityIds.length > 0 && tool !== 'join' && tool !== 'move' && (
+        {selectedEntityIds.length > 0 && tool !== 'join' && tool !== 'move' && tool !== 'rotate' && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-amber-400 dark:border-amber-500/80 px-2.5 py-1.5 rounded-xl shadow-xl animate-in fade-in slide-in-from-top-3 duration-150 max-w-[96vw]">
             <div className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400 font-bold shrink-0 px-0.5 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />
@@ -2202,6 +2993,16 @@ export default function App() {
             >
               <Move className="w-3.5 h-3.5" />
               <span>이동</span>
+            </button>
+
+            {/* Quick Rotate button */}
+            <button
+              onClick={() => handleSelectTool('rotate')}
+              title="선택 객체 회전 (Rotate / RO)"
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/80 hover:bg-amber-100 dark:hover:bg-amber-900 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold whitespace-nowrap transition"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span>회전</span>
             </button>
 
             {/* Generic Attribute Editor button */}
@@ -2379,6 +3180,20 @@ export default function App() {
         )}
       </main>
 
+      {viewMode === 'cad' && (
+        <CadCommandBar
+          inputRef={cadCmdInputRef}
+          value={cadCmdInput}
+          onChange={setCadCmdInput}
+          onSubmit={handleRunCadCommand}
+          onEscapeEmpty={handleCancelFromCommand}
+          history={cadCmdHistory}
+          activeTool={tool}
+          activePointsCount={activePoints.length}
+          promptHint={cadPromptHint}
+        />
+      )}
+
       {showImportModal && (
         <ImportModal
           existingLayers={layers}
@@ -2396,6 +3211,19 @@ export default function App() {
           dxfMeta={dxfMeta}
           defaultSourceCrs={mapConfig.sourceCrs}
           onClose={() => setShowExportModal(false)}
+        />
+      )}
+
+      {odbBundle && (
+        <OdbExportModal
+          bundle={odbBundle}
+          layers={layers}
+          dxfMeta={dxfMeta}
+          onExported={msg => {
+            appendCadCmdLog(msg, 'ok');
+            showCadToast(msg);
+          }}
+          onClose={() => setOdbBundle(null)}
         />
       )}
 

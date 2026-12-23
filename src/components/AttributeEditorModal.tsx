@@ -283,6 +283,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
 
   const firstEntity = targetEntities[0] || null;
   const hasPointTarget = useMemo(() => targetEntities.some(e => e.type === 'point'), [targetEntities]);
+  const hasTextTarget = useMemo(() => targetEntities.some(e => e.type === 'text'), [targetEntities]);
 
   // Form Fields
   const [entityName, setEntityName] = useState<string>('');
@@ -312,7 +313,8 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
         setMarkerSize(normalizeMarkerSizeValue(existing['marker-size'] ?? existing['marker-siz']));
         const rawH = Number(existing.TEXTHEIGHT ?? existing.textheight ?? existing.HEIGHT ?? existing.height);
         setTextHeight(Number.isFinite(rawH) && rawH > 0 ? String(rawH) : '1');
-        setTextAngle('0');
+        const rawRot = Number(existing.ROTATION ?? existing.rotation);
+        setTextAngle(Number.isFinite(rawRot) ? String(rawRot) : '0');
       } else if (firstEntity.type === 'text') {
         const srcText = texts.find(t => t.id === firstEntity.id);
         setMarkerSymbol('circle');
@@ -447,6 +449,14 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
         finalAttributes['marker-symbol'] = markerSymbol || prevSymbol;
         finalAttributes['marker-size'] = markerSize ? normalizeMarkerSizeValue(markerSize) : prevSize;
         finalAttributes.TEXTHEIGHT = hasValidInputHeight ? parsedInputHeight : prevHeight;
+        if (hasValidInputAngle) {
+          const normalizedRot = ((parsedInputAngle % 360) + 360) % 360;
+          const cleanRot = Math.round(normalizedRot * 10000) / 10000;
+          finalAttributes.ROTATION = cleanRot >= 360 ? 0 : cleanRot;
+          if ('rotation' in (ent.attributes || {})) {
+            finalAttributes.rotation = finalAttributes.ROTATION;
+          }
+        }
       }
 
       if (ent.type === 'text') {
@@ -802,17 +812,30 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                               </div>
                             </div>
 
-                            <div className="space-y-1.5">
-                              <label className="text-[10px] font-bold text-slate-500 uppercase block">CAD 문자 높이 (TEXTHEIGHT)</label>
-                              <input
-                                type="number"
-                                step="any"
-                                min="0.01"
-                                value={textHeight}
-                                onChange={e => setTextHeight(e.target.value)}
-                                placeholder={targetEntities.length > 1 ? '유지 (예: 1)' : '1'}
-                                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-sky-500 font-mono"
-                              />
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1.5">
+                                <label className="text-[10px] font-bold text-slate-500 uppercase block">CAD 문자 높이 (TEXTHEIGHT)</label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0.01"
+                                  value={textHeight}
+                                  onChange={e => setTextHeight(e.target.value)}
+                                  placeholder={targetEntities.length > 1 ? '유지 (예: 1)' : '1'}
+                                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-sky-500 font-mono"
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <label className="text-[10px] font-bold text-slate-500 uppercase block">회전 각도 (ROTATION °)</label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={textAngle}
+                                  onChange={e => setTextAngle(e.target.value)}
+                                  placeholder={targetEntities.length > 1 ? '유지 (예: 0)' : '0'}
+                                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-sky-500 font-mono"
+                                />
+                              </div>
                             </div>
                           </div>
 
@@ -822,16 +845,18 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                         </div>
                       )}
 
-                      {targetEntities.length === 1 && firstEntity?.type === 'text' && (
+                      {hasTextTarget && !hasPointTarget && (
                         <div className="p-3 bg-purple-50/60 dark:bg-purple-950/20 border border-purple-200/80 dark:border-purple-800/60 rounded-xl space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-bold text-purple-700 dark:text-purple-300 flex items-center gap-1.5">
                               <Type className="w-3.5 h-3.5 shrink-0" />
-                              <span>CAD 문자 설정</span>
+                              <span>{targetEntities.length > 1 ? 'CAD 문자 일괄 설정' : 'CAD 문자 설정'}</span>
                             </span>
-                            <span className="text-[10px] text-slate-500 shrink-0">
-                              레이어: {firstEntity.layerName}
-                            </span>
+                            {targetEntities.length === 1 && firstEntity && (
+                              <span className="text-[10px] text-slate-500 shrink-0">
+                                레이어: {firstEntity.layerName}
+                              </span>
+                            )}
                           </div>
                           <div className="grid grid-cols-2 gap-2">
                             <div className="space-y-1">
@@ -842,6 +867,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                                 min="0.01"
                                 value={textHeight}
                                 onChange={e => setTextHeight(e.target.value)}
+                                placeholder={targetEntities.length > 1 ? '유지' : '1'}
                                 className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-purple-500 font-mono"
                               />
                             </div>
@@ -852,6 +878,7 @@ export const AttributeEditorModal: React.FC<AttributeEditorModalProps> = ({
                                 step="any"
                                 value={textAngle}
                                 onChange={e => setTextAngle(e.target.value)}
+                                placeholder={targetEntities.length > 1 ? '유지' : '0'}
                                 className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-purple-500 font-mono"
                               />
                             </div>

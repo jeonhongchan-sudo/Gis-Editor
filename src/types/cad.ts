@@ -17,12 +17,15 @@ export type ToolMode =
   | 'measure' 
   | 'text' 
   | 'move'
+  | 'rotate'
   | 'offset'
   | 'break'
   | 'trim'
   | 'extend'
   | 'join'
   | 'erase';
+
+export type ViewMode = 'gis' | 'cad';
 
 export interface Point2D {
   x: number; // World CAD X (usually Easting in CAD coordinates, meters)

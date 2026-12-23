@@ -17,7 +17,7 @@ import {
   ArrowDown,
   RefreshCw
 } from 'lucide-react';
-import { Point2D, SnapPoint } from '../types/cad';
+import { Point2D, SnapPoint, ViewMode } from '../types/cad';
 
 interface CoordinateBarProps {
   cursorWorld: Point2D | null;
@@ -37,6 +37,8 @@ interface CoordinateBarProps {
   onRefreshApp?: () => Promise<void>;
   theme: 'light' | 'dark';
   setTheme: (t: 'light' | 'dark') => void;
+  viewMode: ViewMode;
+  setViewMode: (m: ViewMode) => void;
 }
 
 export const CoordinateBar: React.FC<CoordinateBarProps> = ({
@@ -51,7 +53,9 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
   onOpenHelp,
   onRefreshApp,
   theme,
-  setTheme
+  setTheme,
+  viewMode,
+  setViewMode
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
@@ -183,24 +187,59 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
       {/* Top Main Navigation Bar */}
       <div className="flex items-center justify-between px-2.5 py-1.5 md:px-4 md:py-2">
         {/* Left: Brand Logo & Title */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <div className="px-2 h-7 sm:h-8 rounded-xl bg-gradient-to-tr from-sky-600 to-indigo-500 flex items-center justify-center font-bold text-white text-[10px] sm:text-xs shadow-md shadow-sky-500/20 shrink-0 min-w-[40px] sm:min-w-[48px]">
             Asin
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <h1 className="font-semibold text-xs sm:text-base text-slate-900 dark:text-slate-100 tracking-tight whitespace-nowrap">
-                Web GIS Editor
+              <h1 className="font-semibold text-xs sm:text-base text-slate-900 dark:text-slate-100 tracking-tight whitespace-nowrap truncate">
+                {viewMode === 'cad' ? 'Web CAD Editor' : 'Web GIS Editor'}
               </h1>
             </div>
             <p className="text-[10px] text-slate-500 dark:text-slate-400 hidden lg:block">
-              좌표 CSV · 현장 스냅 드로잉 · GIS SHP 변환 (오프라인 지원)
+              {viewMode === 'cad'
+                ? '마커 숨김 · 실척 글자 높이 · 각도 · 정렬 · 객체 색상 반영 (오프라인 지원)'
+                : '좌표 CSV · 현장 스냅 드로잉 · GIS SHP 변환 (오프라인 지원)'}
             </p>
           </div>
         </div>
 
-        {/* Right: Single Unified Hamburger Menu Trigger */}
-        <div className="relative flex items-center shrink-0">
+        {/* Right: GIS / CAD Mode Toggle + Hamburger Menu Trigger */}
+        <div className="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div
+            role="group"
+            aria-label="보기 모드 선택"
+            className="flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('gis')}
+              aria-pressed={viewMode === 'gis'}
+              title="GIS 모드 (측점 마커 및 라벨 겹침 회피 표시)"
+              className={`px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-[9px] text-[10.5px] sm:text-[11px] font-bold tracking-tight transition whitespace-nowrap ${
+                viewMode === 'gis'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              GIS
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cad')}
+              aria-pressed={viewMode === 'cad'}
+              title="CAD 모드 (마커 숨김 · 글자 높이/각도/정렬/색상 원본 반영)"
+              className={`px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-[9px] text-[10.5px] sm:text-[11px] font-bold tracking-tight transition whitespace-nowrap ${
+                viewMode === 'cad'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              CAD
+            </button>
+          </div>
+
           <button
             onClick={() => setSettingsOpen(prev => !prev)}
             title="메뉴 (불러오기 · 내보내기 · 측점표 · 속성 · 테마 · 도움말)"

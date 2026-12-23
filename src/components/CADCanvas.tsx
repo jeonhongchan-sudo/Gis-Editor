@@ -4,7 +4,7 @@
  */
 
 import React, { useRef, useEffect, useCallback, useState, useMemo } from 'react';
-import { Focus, MapPin, Map as MapIcon, X, EyeOff, LocateFixed } from 'lucide-react';
+import { Focus, MapPin, Map as MapIcon, X, EyeOff, LocateFixed, Lock } from 'lucide-react';
 import { COORDINATE_SYSTEMS } from '../utils/projections';
 import {
   VWorldMapLayer,
@@ -26,7 +26,8 @@ import {
   Point2D, 
   SnapPoint, 
   SnapType, 
-  ToolMode 
+  ToolMode,
+  ViewMode
 } from '../types/cad';
 import { buildPointAttributesWithLayerDefaults } from '../utils/layerDefaults';
 import { 
@@ -59,7 +60,9 @@ import {
   createRectanglePolyline,
   findClosestLinearTarget,
   findClosestOffsetTarget,
-  moveEntitiesByDelta
+  moveEntitiesByDelta,
+  rotateEntitiesAroundBase,
+  rotatePointAroundBase
 } from '../utils/cadOperations';
 import {
   DEFAULT_LABEL_FONT,
@@ -67,6 +70,12 @@ import {
   getFontFamilyCss,
   isLightMapBackdrop
 } from '../utils/labelFont';
+import {
+  getCadTextBaselineSegment,
+  getCadTextLocalBounds,
+  hitTestCadTextWorld,
+  resolveCadTextLayout
+} from '../utils/cadTextLayout';
 
 const CANVAS_SANS_FONT = getFontFamilyCss('default');
 const CANVAS_MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
@@ -140,6 +149,7 @@ interface CADCanvasProps {
   labelFont?: LabelFontConfig;
   onOpenFontPanel?: () => void;
   dxfMeta?: DxfDrawingMeta;
+  viewMode?: ViewMode;
 }
 
 export const CADCanvas: React.FC<CADCanvasProps> = ({
@@ -185,7 +195,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   onChangeMapConfig,
   labelFont = DEFAULT_LABEL_FONT,
   onOpenFontPanel,
-  dxfMeta
+  dxfMeta,
+  viewMode = 'gis'
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -242,6 +253,30 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   const [isWheelZooming, setIsWheelZooming] = useState(false);
   const wheelSettleTimerRef = useRef<number | null>(null);
   const isMapInteracting = isPanning || isPinching || isWheelZooming;
+  const viewportSnapshotRef = useRef<{
+    canvas: HTMLCanvasElement;
+    panX: number;
+    panY: number;
+    zoom: number;
+    width: number;
+    height: number;
+    dpr: number;
+    viewMode: ViewMode;
+    theme: 'light' | 'dark';
+    points: CADPoint[];
+    lines: CADLine[];
+    polylines: CADPolyline[];
+    polygons: CADPolygon[];
+    texts: CADText[];
+    layerLookup: Map<string, CADLayer>;
+    selectedSet: Set<string>;
+    mapConfig: VWorldOverlayConfig;
+    labelFont: LabelFontConfig;
+    dxfMeta?: DxfDrawingMeta;
+    tileRenderTick: number;
+    fontsLoadedTick: number;
+    gpsWorldPos: { x: number; y: number; accuracy: number; heading: number | null } | null;
+  } | null>(null);
   const panStartRef = useRef<{ clientX: number; clientY: number; panX: number; panY: number } | null>(null);
   const touchStartRef = useRef<{ dist: number; midX: number; midY: number; panX: number; panY: number; zoom: number } | null>(null);
 
@@ -274,6 +309,13 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   useEffect(() => {
     setBreakFirstHit(null);
   }, [tool, breakMode]);
+
+  // Automatically close the VWorld map menu when switching to CAD mode
+  useEffect(() => {
+    if (viewMode === 'cad' && mapMenuOpen) {
+      setMapMenuOpen(false);
+    }
+  }, [viewMode, mapMenuOpen]);
 
   useEffect(() => {
     return () => {
@@ -1063,11 +1105,28 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       const l = layerMap.current.get(pt.layerId);
       if (l?.visible === false) continue;
       if (distance2D(targetWorld, pt) < hitRadius) return pt.id;
+      if (viewMode === 'cad') {
+        const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
+        if (labelText.trim()) {
+          const layout = resolveCadTextLayout(pt.attributes, l, dxfMeta);
+          if (hitTestCadTextWorld(targetWorld, pt, labelText, layout, view.zoom, 5)) {
+            return pt.id;
+          }
+        }
+      }
     }
     for (const txt of texts) {
       const l = layerMap.current.get(txt.layerId);
       if (l?.visible === false) continue;
       if (distance2D(targetWorld, { x: txt.x, y: txt.y }) < hitRadius) return txt.id;
+
+      if (viewMode === 'cad') {
+        const layout = resolveCadTextLayout(txt.attributes, l, dxfMeta, txt.height, txt.rotation);
+        if (hitTestCadTextWorld(targetWorld, { x: txt.x, y: txt.y }, txt.text, layout, view.zoom, 5)) {
+          return txt.id;
+        }
+        continue;
+      }
 
       const renderPxHeight = Math.max(9.5, (txt.height || 1) * view.zoom);
       let estWidthPx = 0;
@@ -1194,7 +1253,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       }
     }
     return null;
-  }, [points, texts, polylines, lines, polygons]);
+  }, [points, texts, polylines, lines, polygons, viewMode, view.zoom, dxfMeta]);
 
   // Pointer Up Handler - Commits points or selections safely without breaking on pan/zoom
   const handlePointerUp = (e?: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1250,7 +1309,21 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         const foundIds: string[] = [];
         points.forEach(p => {
           const l = layerMap.current.get(p.layerId);
-          if (l?.visible !== false && isPointInBox(p, box)) foundIds.push(p.id);
+          if (l?.visible === false) return;
+          if (isPointInBox(p, box)) {
+            foundIds.push(p.id);
+            return;
+          }
+          if (viewMode === 'cad') {
+            const labelText = String(p.attributes?.TEXTSTRING ?? p.name ?? '');
+            if (labelText.trim()) {
+              const layout = resolveCadTextLayout(p.attributes, l, dxfMeta);
+              const seg = getCadTextBaselineSegment(p, labelText, layout, view.zoom);
+              if (isLineInOrIntersectBox(seg.start, seg.end, box)) {
+                foundIds.push(p.id);
+              }
+            }
+          }
         });
         lines.forEach(l => {
           const lay = layerMap.current.get(l.layerId);
@@ -1269,6 +1342,14 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           if (lay?.visible === false) return;
           if (isPointInBox({ x: t.x, y: t.y }, box)) {
             foundIds.push(t.id);
+            return;
+          }
+          if (viewMode === 'cad') {
+            const layout = resolveCadTextLayout(t.attributes, lay, dxfMeta, t.height, t.rotation);
+            const seg = getCadTextBaselineSegment({ x: t.x, y: t.y }, t.text, layout, view.zoom);
+            if (isLineInOrIntersectBox(seg.start, seg.end, box)) {
+              foundIds.push(t.id);
+            }
             return;
           }
           const worldH = Math.max(9.5 / Math.max(view.zoom, 0.001), t.height || 1);
@@ -1707,6 +1788,68 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       return;
     }
 
+    // 12b. ROTATE TOOL (Select entity -> Base point -> Angle point; CCW positive)
+    if (tool === 'rotate') {
+      if (selectedEntityIds.length === 0) {
+        const hitId =
+          findSingleHitEntityId(targetWorld, 18 / view.zoom) ||
+          (snapRes.snap?.type === 'center' && snapRes.snap.sourceId ? snapRes.snap.sourceId : null);
+        if (!hitId) {
+          showNodeHint('먼저 회전할 객체(또는 문자·도형 중심점)를 클릭하거나 영역 선택으로 지정하세요.');
+          return;
+        }
+        if (snapRes.snap?.type === 'center' && snapRes.snap.sourceId === hitId) {
+          const targetEntity =
+            polylines.find(pl => pl.id === hitId) ||
+            polygons.find(pg => pg.id === hitId);
+          if (targetEntity && layerMap.current.get(targetEntity.layerId)?.locked) {
+            onSelectEntities?.([hitId]);
+            showNodeHint('잠긴 레이어의 객체는 회전할 수 없습니다.');
+            return;
+          }
+          onSelectEntities?.([hitId]);
+          setActivePoints([snapRes.snap.point]);
+          showNodeHint('도형 중심을 회전 기준점으로 지정했습니다. 회전 방향을 클릭하거나 상단에 각도(°)를 입력하세요.');
+          return;
+        }
+        onSelectEntities?.([hitId]);
+        showNodeHint('회전 기준점(문자 위치·도형 중심·꼭짓점)을 클릭하거나 상단에 각도(°)를 입력하세요.');
+        return;
+      }
+
+      if (activePoints.length === 0) {
+        setActivePoints([snapRes.effectiveWorld]);
+        showNodeHint('회전할 방향(각도)을 화면에서 클릭하거나 상단에 각도(°)를 입력하세요.');
+        return;
+      }
+
+      const base = activePoints[0];
+      const dest = snapRes.effectiveWorld;
+      const dx = dest.x - base.x;
+      const dy = dest.y - base.y;
+      if (Math.hypot(dx, dy) < 1e-6) {
+        showNodeHint('기준점에서 조금 떨어뜨려 회전 방향을 지정하세요.');
+        return;
+      }
+      const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const { mutation, error } = rotateEntitiesAroundBase(selectedEntityIds, base, angleDeg, {
+        points,
+        lines,
+        polylines,
+        polygons,
+        texts,
+        layers
+      });
+      if (error || !mutation) {
+        showNodeHint(error || '객체를 회전할 수 없습니다.');
+        return;
+      }
+      onApplyGeometryMutation?.('객체 회전 (Rotate)', mutation);
+      setActivePoints([]);
+      if (mutation.message) showNodeHint(mutation.message);
+      return;
+    }
+
     // 13. OFFSET TOOL (Pick line/polyline/polygon -> Pick side to create parallel copy)
     if (tool === 'offset') {
       if (!offsetDistance || !isFinite(offsetDistance) || offsetDistance <= 0) {
@@ -1790,7 +1933,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     wheelSettleTimerRef.current = window.setTimeout(() => {
       wheelSettleTimerRef.current = null;
       setIsWheelZooming(false);
-    }, 100);
+    }, 120);
 
     setView({
       panX: newPanX,
@@ -1946,9 +2089,54 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
 
-    if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+    const sizeChanged = canvas.width !== width * dpr || canvas.height !== height * dpr;
+    if (sizeChanged) {
       canvas.width = width * dpr;
       canvas.height = height * dpr;
+    }
+
+    // Fast GPU-composited snapshot blit during pan / pinch / wheel zoom
+    if (isMapInteracting && !sizeChanged && !selectionBox) {
+      const snap = viewportSnapshotRef.current;
+      if (
+        snap &&
+        snap.width === width &&
+        snap.height === height &&
+        snap.dpr === dpr &&
+        snap.viewMode === viewMode &&
+        snap.theme === theme &&
+        snap.points === points &&
+        snap.lines === lines &&
+        snap.polylines === polylines &&
+        snap.polygons === polygons &&
+        snap.texts === texts &&
+        snap.layerLookup === layerLookup &&
+        snap.selectedSet === selectedSet &&
+        snap.mapConfig === mapConfig &&
+        snap.labelFont === labelFont &&
+        snap.dxfMeta === dxfMeta &&
+        snap.tileRenderTick === tileRenderTick &&
+        snap.fontsLoadedTick === fontsLoadedTick &&
+        snap.gpsWorldPos === gpsWorldPos
+      ) {
+        const scale = view.zoom / snap.zoom;
+        const dx = (snap.panX - view.panX) * view.zoom + (width / 2) * (1 - scale);
+        const dy = (view.panY - snap.panY) * view.zoom + (height / 2) * (1 - scale);
+        if (
+          scale >= 0.5 &&
+          scale <= 2.0 &&
+          Math.abs(dx) <= width * 0.4 &&
+          Math.abs(dy) <= height * 0.4
+        ) {
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          ctx.fillStyle = theme === 'dark' ? '#090d16' : '#f8fafc';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(snap.canvas, dx, dy, snap.width * scale, snap.height * scale);
+          ctx.restore();
+          return;
+        }
+      }
     }
 
     ctx.save();
@@ -1958,9 +2146,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     ctx.fillStyle = theme === 'dark' ? '#090d16' : '#f8fafc';
     ctx.fillRect(0, 0, width, height);
 
-    // 1.5 VWorld WMTS Background Map Overlay (EPSG:3857 -> Korean TM Affine)
-    const mapActive = mapConfig.layer !== 'off';
-    const isLightBackdrop = isLightMapBackdrop(mapConfig.layer, theme);
+    // 1.5 VWorld WMTS Background Map Overlay (GIS mode only; locked in CAD mode)
+    const mapActive = viewMode !== 'cad' && mapConfig.layer !== 'off';
+    const isLightBackdrop = isLightMapBackdrop(mapActive ? mapConfig.layer : 'off', theme);
     const activeFontCss = getFontFamilyCss(labelFont.family);
     const labelWeight =
       labelFont.styleMode === 'bold-halo'
@@ -2035,7 +2223,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       ctx.stroke();
 
       const pgCenterInfo = getPolygonCenter(pg);
-      const showCenterHandle = isSelected || tool === 'move';
+      const showCenterHandle = isSelected || tool === 'move' || tool === 'rotate';
 
       // Area label
       if (view.zoom > 0.04) {
@@ -2079,7 +2267,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         });
       }
       if (showCenterHandle && pgCenterInfo) {
-        drawCenterNodeGlyph(ctx, getScreen(pgCenterInfo.center), isSelected, tool === 'move');
+        drawCenterNodeGlyph(ctx, getScreen(pgCenterInfo.center), isSelected, tool === 'move' || tool === 'rotate');
       }
     });
 
@@ -2142,9 +2330,11 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
             : Math.max(1.2, Math.min(2.2, pxHeight * 0.12));
           ctx.fillStyle = isSelected
             ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-            : labelFont.styleMode === 'simple'
-              ? (isLightBackdrop ? '#1e293b' : '#f1f5f9')
-              : (pl.color || layer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'));
+            : (viewMode === 'cad'
+              ? (pl.color || layer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'))
+              : labelFont.styleMode === 'simple'
+                ? (isLightBackdrop ? '#1e293b' : '#f1f5f9')
+                : (pl.color || layer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc')));
 
           if (isLeaderStyle && pl.points.length >= 2) {
             const pA = pl.points[pl.points.length - 2];
@@ -2186,9 +2376,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         });
         const centerInfo = getPolylineCenter(pl);
         if (centerInfo) {
-          drawCenterNodeGlyph(ctx, getScreen(centerInfo.center), true, tool === 'move');
+          drawCenterNodeGlyph(ctx, getScreen(centerInfo.center), true, tool === 'move' || tool === 'rotate');
         }
-      } else if (tool === 'move' && moveCenterGlyphCount < 400) {
+      } else if ((tool === 'move' || tool === 'rotate') && moveCenterGlyphCount < 400) {
         const centerInfo = getPolylineCenter(pl);
         if (centerInfo) {
           moveCenterGlyphCount++;
@@ -2245,7 +2435,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       visiblePoints.push(pt);
     }
 
-    // Step A: Draw point geometry accurately at exact real-world coordinates
+    const isCadMode = viewMode === 'cad';
+
+    // Step A: Draw point geometry (GIS mode) or selection grip only (CAD mode)
     ctx.lineWidth = 1.5;
     const pointScreenCoords = new Map<string, { x: number; y: number }>();
 
@@ -2254,6 +2446,25 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       const sp = getScreen(pt);
       pointScreenCoords.set(pt.id, sp);
       const isSelected = selectedSet.has(pt.id);
+
+      if (isCadMode) {
+        if (isSelected) {
+          ctx.save();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.fillStyle = '#fbbf24';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sp.x - 4, sp.y - 4, 8, 8);
+          ctx.beginPath();
+          ctx.moveTo(sp.x - 7, sp.y);
+          ctx.lineTo(sp.x + 7, sp.y);
+          ctx.moveTo(sp.x, sp.y - 7);
+          ctx.lineTo(sp.x, sp.y + 7);
+          ctx.stroke();
+          ctx.restore();
+        }
+        continue;
+      }
+
       const layer = layerMap.current.get(pt.layerId);
       const attrs = pt.attributes || {};
       const sizeStr = String(attrs['marker-size'] ?? attrs['marker-siz'] ?? 'medium').trim().toLowerCase();
@@ -2340,64 +2551,10 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       }
     }
 
-    // Step B: QGIS-style Dynamic Label Placement Engine (PAL Collision Avoidance)
-    const showPointLabels = (visiblePoints.length <= 2500 && view.zoom > 0.0001) || selectedSet.size > 0;
-    if (showPointLabels) {
-      // Keep track of screen bounding boxes already occupied by points or labels
-      interface LabelBox {
-        minX: number;
-        minY: number;
-        maxX: number;
-        maxY: number;
-      }
-      const occupiedBoxes: LabelBox[] = [];
-
-      const getPointRadius = (pt: CADPoint): number => {
-        const sizeStr = String(pt.attributes?.['marker-size'] ?? pt.attributes?.['marker-siz'] ?? 'medium').trim().toLowerCase();
-        if (sizeStr === 'minimum' || sizeStr === 'min' || sizeStr === 'small') return 2.5;
-        if (sizeStr === 'max' || sizeStr === 'maximum' || sizeStr === 'large') return 6.5;
-        return 4;
-      };
-
-      // Register point centers as small obstacles sized by marker radius to prevent labels from masking nodes
+    // Step B: CAD Fixed-Coordinate True-Scale Text vs. QGIS Dynamic Label Placement
+    if (isCadMode) {
       for (let i = 0; i < visiblePoints.length; i++) {
         const pt = visiblePoints[i];
-        const sp = pointScreenCoords.get(pt.id);
-        if (sp) {
-          const pad = getPointRadius(pt) + 1;
-          occupiedBoxes.push({
-            minX: sp.x - pad,
-            minY: sp.y - pad,
-            maxX: sp.x + pad,
-            maxY: sp.y + pad
-          });
-        }
-      }
-
-      // Check AABB collision helper
-      const checkCollision = (box: LabelBox): boolean => {
-        for (let k = 0; k < occupiedBoxes.length; k++) {
-          const occ = occupiedBoxes[k];
-          if (box.minX < occ.maxX && box.maxX > occ.minX && box.minY < occ.maxY && box.maxY > occ.minY) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-      // Prioritize selected points first so their labels are never dropped
-      const prioritizedPoints = selectedSet.size === 0
-        ? visiblePoints
-        : [
-            ...visiblePoints.filter(p => selectedSet.has(p.id)),
-            ...visiblePoints.filter(p => !selectedSet.has(p.id))
-          ];
-
-      // Deduplication Map: prevents drawing identical labels at the same spot (common in DXF/SHP with overlapping point/text entities)
-      const drawnLabels = new Set<string>();
-
-      for (let i = 0; i < prioritizedPoints.length; i++) {
-        const pt = prioritizedPoints[i];
         const sp = pointScreenCoords.get(pt.id);
         if (!sp) continue;
 
@@ -2406,116 +2563,232 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
         if (!labelText.trim()) continue;
 
-        // Create a unique key for this label at this location (with 2px screen tolerance)
-        const labelKey = `${labelText}_${Math.round(sp.x / 2)}_${Math.round(sp.y / 2)}`;
-        if (drawnLabels.has(labelKey) && !isSelected) continue;
-        drawnLabels.add(labelKey);
+        const layout = resolveCadTextLayout(pt.attributes, layerRef, dxfMeta);
+        const pxHeight = layout.height * view.zoom;
+        if (pxHeight < 1.2 && !isSelected) continue;
 
-        const rawHeight = Number(pt.attributes?.TEXTHEIGHT ?? pt.attributes?.textheight ?? pt.attributes?.HEIGHT ?? pt.attributes?.height);
-        const textHeightVal = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 1;
-        const r = getPointRadius(pt);
+        const drawHeight = Math.max(1.2, pxHeight);
+        ctx.save();
+        ctx.translate(sp.x, sp.y);
+        if (layout.rotationDeg) {
+          ctx.rotate((-layout.rotationDeg * Math.PI) / 180);
+        }
+        if (layout.xScale !== 1) {
+          ctx.scale(layout.xScale, 1);
+        }
+        if (layout.obliqueDeg) {
+          ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
+        }
 
-        // Use clean fixed screen size (default 11px simple map label) unless scaleWithZoom is enabled
-        const fontPx = labelFont.scaleWithZoom
-          ? Math.round(
-              Math.min(
-                48,
-                Math.max(
-                  Math.min(24, Math.max(8, labelFont.sizePx * textHeightVal)),
-                  textHeightVal * view.zoom
+        ctx.font = `400 ${drawHeight}px ${activeFontCss}`;
+        ctx.textAlign = layout.textAlign;
+        ctx.textBaseline = layout.textBaseline;
+
+        if (mapActive) {
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = Math.max(1.2, Math.min(2.4, drawHeight * 0.14));
+          ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.85)' : 'rgba(9, 13, 22, 0.78)';
+          ctx.strokeText(labelText, 0, 0);
+        }
+
+        ctx.fillStyle = isSelected
+          ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+          : (pt.color || layerRef?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'));
+        ctx.fillText(labelText, 0, 0);
+
+        if (isSelected) {
+          const tw = ctx.measureText(labelText).width;
+          const bounds = getCadTextLocalBounds(tw, drawHeight, layout.textAlign, layout.textBaseline);
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.2 / Math.max(layout.xScale, 0.2);
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(
+            bounds.minX - 2,
+            bounds.minY - 2,
+            (bounds.maxX - bounds.minX) + 4,
+            (bounds.maxY - bounds.minY) + 4
+          );
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      }
+    } else {
+      const showPointLabels = (visiblePoints.length <= 2500 && view.zoom > 0.0001) || selectedSet.size > 0;
+      if (showPointLabels) {
+        // Keep track of screen bounding boxes already occupied by points or labels
+        interface LabelBox {
+          minX: number;
+          minY: number;
+          maxX: number;
+          maxY: number;
+        }
+        const occupiedBoxes: LabelBox[] = [];
+
+        const getPointRadius = (pt: CADPoint): number => {
+          const sizeStr = String(pt.attributes?.['marker-size'] ?? pt.attributes?.['marker-siz'] ?? 'medium').trim().toLowerCase();
+          if (sizeStr === 'minimum' || sizeStr === 'min' || sizeStr === 'small') return 2.5;
+          if (sizeStr === 'max' || sizeStr === 'maximum' || sizeStr === 'large') return 6.5;
+          return 4;
+        };
+
+        // Register point centers as small obstacles sized by marker radius to prevent labels from masking nodes
+        for (let i = 0; i < visiblePoints.length; i++) {
+          const pt = visiblePoints[i];
+          const sp = pointScreenCoords.get(pt.id);
+          if (sp) {
+            const pad = getPointRadius(pt) + 1;
+            occupiedBoxes.push({
+              minX: sp.x - pad,
+              minY: sp.y - pad,
+              maxX: sp.x + pad,
+              maxY: sp.y + pad
+            });
+          }
+        }
+
+        // Check AABB collision helper
+        const checkCollision = (box: LabelBox): boolean => {
+          for (let k = 0; k < occupiedBoxes.length; k++) {
+            const occ = occupiedBoxes[k];
+            if (box.minX < occ.maxX && box.maxX > occ.minX && box.minY < occ.maxY && box.maxY > occ.minY) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        // Prioritize selected points first so their labels are never dropped
+        const prioritizedPoints = selectedSet.size === 0
+          ? visiblePoints
+          : [
+              ...visiblePoints.filter(p => selectedSet.has(p.id)),
+              ...visiblePoints.filter(p => !selectedSet.has(p.id))
+            ];
+
+        // Deduplication Map: prevents drawing identical labels at the same spot (common in DXF/SHP with overlapping point/text entities)
+        const drawnLabels = new Set<string>();
+
+        for (let i = 0; i < prioritizedPoints.length; i++) {
+          const pt = prioritizedPoints[i];
+          const sp = pointScreenCoords.get(pt.id);
+          if (!sp) continue;
+
+          const isSelected = selectedSet.has(pt.id);
+          const layerRef = layerMap.current.get(pt.layerId);
+          const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
+          if (!labelText.trim()) continue;
+
+          // Create a unique key for this label at this location (with 2px screen tolerance)
+          const labelKey = `${labelText}_${Math.round(sp.x / 2)}_${Math.round(sp.y / 2)}`;
+          if (drawnLabels.has(labelKey) && !isSelected) continue;
+          drawnLabels.add(labelKey);
+
+          const rawHeight = Number(pt.attributes?.TEXTHEIGHT ?? pt.attributes?.textheight ?? pt.attributes?.HEIGHT ?? pt.attributes?.height);
+          const textHeightVal = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 1;
+          const r = getPointRadius(pt);
+
+          // Use clean fixed screen size (default 11px simple map label) unless scaleWithZoom is enabled
+          const fontPx = labelFont.scaleWithZoom
+            ? Math.round(
+                Math.min(
+                  48,
+                  Math.max(
+                    Math.min(24, Math.max(8, labelFont.sizePx * textHeightVal)),
+                    textHeightVal * view.zoom
+                  )
                 )
               )
-            )
-          : labelFont.sizePx;
-        const fontSpec = `${labelWeight} ${fontPx}px ${activeFontCss}`;
-        ctx.font = fontSpec;
+            : labelFont.sizePx;
+          const fontSpec = `${labelWeight} ${fontPx}px ${activeFontCss}`;
+          ctx.font = fontSpec;
 
-        const tw = ctx.measureText(labelText).width;
-        const lh = fontPx;
-        const offset = Math.round(r + 3);
-        const extOffset = Math.round(r + 11);
+          const tw = ctx.measureText(labelText).width;
+          const lh = fontPx;
+          const offset = Math.round(r + 3);
+          const extOffset = Math.round(r + 11);
 
-        const makeBox = (tx: number, ty: number): LabelBox => ({
-          minX: tx - 1,
-          minY: ty - lh,
-          maxX: tx + tw + 1,
-          maxY: ty + 3
-        });
+          const makeBox = (tx: number, ty: number): LabelBox => ({
+            minX: tx - 1,
+            minY: ty - lh,
+            maxX: tx + tw + 1,
+            maxY: ty + 3
+          });
 
-        // 8 standard QGIS compass candidate positions + 4 extended offset positions
-        const candidates: { tx: number; ty: number; box: LabelBox; isExtended: boolean }[] = [
-          { tx: sp.x + offset, ty: sp.y - 3, box: makeBox(sp.x + offset, sp.y - 3), isExtended: false },
-          { tx: sp.x + offset, ty: sp.y + lh, box: makeBox(sp.x + offset, sp.y + lh), isExtended: false },
-          { tx: sp.x - tw - offset, ty: sp.y - 3, box: makeBox(sp.x - tw - offset, sp.y - 3), isExtended: false },
-          { tx: sp.x - tw - offset, ty: sp.y + lh, box: makeBox(sp.x - tw - offset, sp.y + lh), isExtended: false },
-          { tx: sp.x - tw / 2, ty: sp.y - offset - 2, box: makeBox(sp.x - tw / 2, sp.y - offset - 2), isExtended: false },
-          { tx: sp.x - tw / 2, ty: sp.y + offset + lh, box: makeBox(sp.x - tw / 2, sp.y + offset + lh), isExtended: false },
-          { tx: sp.x + offset + 2, ty: sp.y + Math.round(lh * 0.35), box: makeBox(sp.x + offset + 2, sp.y + Math.round(lh * 0.35)), isExtended: false },
-          { tx: sp.x - tw - offset - 2, ty: sp.y + Math.round(lh * 0.35), box: makeBox(sp.x - tw - offset - 2, sp.y + Math.round(lh * 0.35)), isExtended: false },
-          { tx: sp.x + extOffset, ty: sp.y - Math.max(10, Math.round(lh * 0.8)), box: makeBox(sp.x + extOffset, sp.y - Math.max(10, Math.round(lh * 0.8))), isExtended: true },
-          { tx: sp.x + extOffset, ty: sp.y + lh + 8, box: makeBox(sp.x + extOffset, sp.y + lh + 8), isExtended: true },
-          { tx: sp.x - tw - extOffset, ty: sp.y - Math.max(10, Math.round(lh * 0.8)), box: makeBox(sp.x - tw - extOffset, sp.y - Math.max(10, Math.round(lh * 0.8))), isExtended: true },
-          { tx: sp.x - tw - extOffset, ty: sp.y + lh + 8, box: makeBox(sp.x - tw - extOffset, sp.y + lh + 8), isExtended: true }
-        ];
+          // 8 standard QGIS compass candidate positions + 4 extended offset positions
+          const candidates: { tx: number; ty: number; box: LabelBox; isExtended: boolean }[] = [
+            { tx: sp.x + offset, ty: sp.y - 3, box: makeBox(sp.x + offset, sp.y - 3), isExtended: false },
+            { tx: sp.x + offset, ty: sp.y + lh, box: makeBox(sp.x + offset, sp.y + lh), isExtended: false },
+            { tx: sp.x - tw - offset, ty: sp.y - 3, box: makeBox(sp.x - tw - offset, sp.y - 3), isExtended: false },
+            { tx: sp.x - tw - offset, ty: sp.y + lh, box: makeBox(sp.x - tw - offset, sp.y + lh), isExtended: false },
+            { tx: sp.x - tw / 2, ty: sp.y - offset - 2, box: makeBox(sp.x - tw / 2, sp.y - offset - 2), isExtended: false },
+            { tx: sp.x - tw / 2, ty: sp.y + offset + lh, box: makeBox(sp.x - tw / 2, sp.y + offset + lh), isExtended: false },
+            { tx: sp.x + offset + 2, ty: sp.y + Math.round(lh * 0.35), box: makeBox(sp.x + offset + 2, sp.y + Math.round(lh * 0.35)), isExtended: false },
+            { tx: sp.x - tw - offset - 2, ty: sp.y + Math.round(lh * 0.35), box: makeBox(sp.x - tw - offset - 2, sp.y + Math.round(lh * 0.35)), isExtended: false },
+            { tx: sp.x + extOffset, ty: sp.y - Math.max(10, Math.round(lh * 0.8)), box: makeBox(sp.x + extOffset, sp.y - Math.max(10, Math.round(lh * 0.8))), isExtended: true },
+            { tx: sp.x + extOffset, ty: sp.y + lh + 8, box: makeBox(sp.x + extOffset, sp.y + lh + 8), isExtended: true },
+            { tx: sp.x - tw - extOffset, ty: sp.y - Math.max(10, Math.round(lh * 0.8)), box: makeBox(sp.x - tw - extOffset, sp.y - Math.max(10, Math.round(lh * 0.8))), isExtended: true },
+            { tx: sp.x - tw - extOffset, ty: sp.y + lh + 8, box: makeBox(sp.x - tw - extOffset, sp.y + lh + 8), isExtended: true }
+          ];
 
-        let chosenCandidate = null;
-        for (let c = 0; c < candidates.length; c++) {
-          if (!checkCollision(candidates[c].box)) {
-            chosenCandidate = candidates[c];
-            break;
+          let chosenCandidate = null;
+          for (let c = 0; c < candidates.length; c++) {
+            if (!checkCollision(candidates[c].box)) {
+              chosenCandidate = candidates[c];
+              break;
+            }
           }
-        }
 
-        if (!chosenCandidate && isSelected) {
-          chosenCandidate = candidates[0];
-        }
+          if (!chosenCandidate && isSelected) {
+            chosenCandidate = candidates[0];
+          }
 
-        if (chosenCandidate) {
-          occupiedBoxes.push(chosenCandidate.box);
+          if (chosenCandidate) {
+            occupiedBoxes.push(chosenCandidate.box);
 
-          if (chosenCandidate.isExtended) {
+            if (chosenCandidate.isExtended) {
+              ctx.save();
+              ctx.strokeStyle = isSelected ? '#fbbf2477' : '#94a3b866';
+              ctx.lineWidth = 0.8;
+              ctx.beginPath();
+              ctx.moveTo(sp.x, sp.y);
+              const leaderEndX = chosenCandidate.tx < sp.x ? chosenCandidate.tx + tw : chosenCandidate.tx;
+              ctx.lineTo(leaderEndX, chosenCandidate.ty - Math.round(lh * 0.3));
+              ctx.stroke();
+              ctx.restore();
+            }
+
             ctx.save();
-            ctx.strokeStyle = isSelected ? '#fbbf2477' : '#94a3b866';
-            ctx.lineWidth = 0.8;
-            ctx.beginPath();
-            ctx.moveTo(sp.x, sp.y);
-            const leaderEndX = chosenCandidate.tx < sp.x ? chosenCandidate.tx + tw : chosenCandidate.tx;
-            ctx.lineTo(leaderEndX, chosenCandidate.ty - Math.round(lh * 0.3));
-            ctx.stroke();
+            ctx.font = fontSpec;
+            ctx.textAlign = 'left';
+            ctx.lineJoin = 'round';
+            if (labelFont.styleMode === 'bold-halo') {
+              ctx.strokeStyle = isLightBackdrop ? '#ffffff' : '#090d16';
+              ctx.lineWidth = Math.max(2, Math.min(3.5, fontPx * 0.18));
+              ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
+              ctx.fillStyle = isSelected
+                ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+                : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
+            } else if (labelFont.styleMode === 'layer') {
+              ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.92)' : 'rgba(9, 13, 22, 0.85)';
+              ctx.lineWidth = 1.8;
+              ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
+              ctx.fillStyle = isSelected
+                ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+                : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
+            } else {
+              // Simple clean mode (121510 reference look): lightweight regular text + whisper-thin readability halo on maps
+              if (mapActive) {
+                ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.85)' : 'rgba(9, 13, 22, 0.72)';
+                ctx.lineWidth = 1.5;
+                ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
+              }
+              ctx.fillStyle = isSelected
+                ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+                : (isLightBackdrop ? '#1e293b' : '#f1f5f9');
+            }
+            ctx.fillText(labelText, chosenCandidate.tx, chosenCandidate.ty);
             ctx.restore();
           }
-
-          ctx.save();
-          ctx.font = fontSpec;
-          ctx.textAlign = 'left';
-          ctx.lineJoin = 'round';
-          if (labelFont.styleMode === 'bold-halo') {
-            ctx.strokeStyle = isLightBackdrop ? '#ffffff' : '#090d16';
-            ctx.lineWidth = Math.max(2, Math.min(3.5, fontPx * 0.18));
-            ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
-            ctx.fillStyle = isSelected
-              ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-              : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
-          } else if (labelFont.styleMode === 'layer') {
-            ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.92)' : 'rgba(9, 13, 22, 0.85)';
-            ctx.lineWidth = 1.8;
-            ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
-            ctx.fillStyle = isSelected
-              ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-              : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
-          } else {
-            // Simple clean mode (121510 reference look): lightweight regular text + whisper-thin readability halo on maps
-            if (mapActive) {
-              ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.85)' : 'rgba(9, 13, 22, 0.72)';
-              ctx.lineWidth = 1.5;
-              ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
-            }
-            ctx.fillStyle = isSelected
-              ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-              : (isLightBackdrop ? '#1e293b' : '#f1f5f9');
-          }
-          ctx.fillText(labelText, chosenCandidate.tx, chosenCandidate.ty);
-          ctx.restore();
         }
       }
     }
@@ -2527,11 +2800,69 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       const tLayer = layerMap.current.get(txt.layerId);
       if (tLayer && !tLayer.visible) continue;
 
+      const sp = getScreen({ x: txt.x, y: txt.y });
+      const isSelected = selectedSet.has(txt.id);
+
+      if (isCadMode) {
+        const layout = resolveCadTextLayout(txt.attributes, tLayer, dxfMeta, txt.height, txt.rotation);
+        const pxHeight = layout.height * view.zoom;
+        if (pxHeight < 1.2 && !isSelected) continue;
+
+        if (isSelected) {
+          ctx.save();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sp.x - 4, sp.y - 4, 8, 8);
+          ctx.restore();
+        }
+
+        const drawHeight = Math.max(1.2, pxHeight);
+        ctx.save();
+        ctx.translate(sp.x, sp.y);
+        if (layout.rotationDeg) {
+          ctx.rotate((-layout.rotationDeg * Math.PI) / 180);
+        }
+        if (layout.xScale !== 1) {
+          ctx.scale(layout.xScale, 1);
+        }
+        if (layout.obliqueDeg) {
+          ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
+        }
+        ctx.font = `400 ${drawHeight}px ${activeFontCss}`;
+        ctx.textAlign = layout.textAlign;
+        ctx.textBaseline = layout.textBaseline;
+        if (mapActive) {
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = Math.max(1.2, Math.min(2.4, drawHeight * 0.14));
+          ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.85)' : 'rgba(9, 13, 22, 0.78)';
+          ctx.strokeText(txt.text, 0, 0);
+        }
+        ctx.fillStyle = isSelected
+          ? (isLightBackdrop ? '#d97706' : '#fbbf24')
+          : (txt.color || tLayer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'));
+        ctx.fillText(txt.text, 0, 0);
+
+        if (isSelected) {
+          const tw = ctx.measureText(txt.text).width;
+          const bounds = getCadTextLocalBounds(tw, drawHeight, layout.textAlign, layout.textBaseline);
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.2 / Math.max(layout.xScale, 0.2);
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(
+            bounds.minX - 2,
+            bounds.minY - 2,
+            (bounds.maxX - bounds.minX) + 4,
+            (bounds.maxY - bounds.minY) + 4
+          );
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+        continue;
+      }
+
       const pxHeight = txt.height * view.zoom;
       if (pxHeight < 0.2) continue; 
       const renderPxHeight = Math.max(9.5, pxHeight); 
-      const sp = getScreen({ x: txt.x, y: txt.y });
-      const isSelected = selectedSet.has(txt.id);
 
       ctx.fillStyle = isSelected ? '#f59e0b' : (txt.color || tLayer?.color || (isLightBackdrop ? '#1e293b' : '#ffffff'));
       ctx.beginPath();
@@ -2827,10 +3158,39 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           for (const pt of points) {
             if (!selectedSet.has(pt.id)) continue;
             const sp = getScreen({ x: pt.x + dx, y: pt.y + dy });
-            ctx.beginPath();
-            ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
+            if (isCadMode) {
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.strokeStyle = '#38bdf8';
+              ctx.lineWidth = 1.3;
+              ctx.strokeRect(sp.x - 3.5, sp.y - 3.5, 7, 7);
+              ctx.restore();
+
+              const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
+              if (labelText.trim()) {
+                const l = layerMap.current.get(pt.layerId);
+                const layout = resolveCadTextLayout(pt.attributes, l, dxfMeta);
+                const pxH = Math.max(1.2, layout.height * view.zoom);
+                ctx.save();
+                ctx.translate(sp.x, sp.y);
+                if (layout.rotationDeg) ctx.rotate((-layout.rotationDeg * Math.PI) / 180);
+                if (layout.xScale !== 1) ctx.scale(layout.xScale, 1);
+                if (layout.obliqueDeg) {
+                  ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
+                }
+                ctx.font = `400 ${pxH}px ${activeFontCss}`;
+                ctx.textAlign = layout.textAlign;
+                ctx.textBaseline = layout.textBaseline;
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+                ctx.fillText(labelText, 0, 0);
+                ctx.restore();
+              }
+            } else {
+              ctx.beginPath();
+              ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            }
           }
           for (const ln of lines) {
             if (!selectedSet.has(ln.id)) continue;
@@ -2902,21 +3262,47 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           for (const t of texts) {
             if (!selectedSet.has(t.id)) continue;
             const sp = getScreen({ x: t.x + dx, y: t.y + dy });
-            ctx.beginPath();
-            ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
+            if (isCadMode) {
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.strokeStyle = '#38bdf8';
+              ctx.lineWidth = 1.3;
+              ctx.strokeRect(sp.x - 3.5, sp.y - 3.5, 7, 7);
+              ctx.restore();
 
-            const pxH = Math.max(9.5, t.height * view.zoom);
-            ctx.save();
-            ctx.translate(sp.x, sp.y);
-            if (t.rotation) ctx.rotate((-t.rotation * Math.PI) / 180);
-            ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'bottom';
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
-            ctx.fillText(t.text, 4, 0);
-            ctx.restore();
+              const l = layerMap.current.get(t.layerId);
+              const layout = resolveCadTextLayout(t.attributes, l, dxfMeta, t.height, t.rotation);
+              const pxH = Math.max(1.2, layout.height * view.zoom);
+              ctx.save();
+              ctx.translate(sp.x, sp.y);
+              if (layout.rotationDeg) ctx.rotate((-layout.rotationDeg * Math.PI) / 180);
+              if (layout.xScale !== 1) ctx.scale(layout.xScale, 1);
+              if (layout.obliqueDeg) {
+                ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
+              }
+              ctx.font = `400 ${pxH}px ${activeFontCss}`;
+              ctx.textAlign = layout.textAlign;
+              ctx.textBaseline = layout.textBaseline;
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+              ctx.fillText(t.text, 0, 0);
+              ctx.restore();
+            } else {
+              ctx.beginPath();
+              ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+
+              const pxH = Math.max(9.5, t.height * view.zoom);
+              ctx.save();
+              ctx.translate(sp.x, sp.y);
+              if (t.rotation) ctx.rotate((-t.rotation * Math.PI) / 180);
+              ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'bottom';
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
+              ctx.fillText(t.text, 4, 0);
+              ctx.restore();
+            }
           }
 
           // Vector guide line from base to target
@@ -2949,6 +3335,206 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
           ctx.fillText(label, sDest.x + 18, sDest.y - 14);
+        }
+        ctx.restore();
+      } else if (tool === 'rotate') {
+        const base = activePoints[0];
+        const sBase = getScreen(base);
+        const target = effectivePreviewCursor;
+        ctx.save();
+
+        // Base pivot marker
+        ctx.fillStyle = '#f59e0b';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sBase.x, sBase.y, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        if (target && selectedSet.size > 0) {
+          const dx = target.x - base.x;
+          const dy = target.y - base.y;
+          const distM = Math.hypot(dx, dy);
+          if (distM > 1e-6) {
+            const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+            const sDest = getScreen(target);
+
+            // Ghost preview of rotated selected entities
+            ctx.strokeStyle = '#38bdf8';
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([5, 4]);
+
+            for (const pt of points) {
+              if (!selectedSet.has(pt.id)) continue;
+              const rp = rotatePointAroundBase(pt, base, angleDeg);
+              const sp = getScreen(rp);
+              if (isCadMode) {
+                ctx.save();
+                ctx.setLineDash([]);
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1.3;
+                ctx.strokeRect(sp.x - 3.5, sp.y - 3.5, 7, 7);
+                ctx.restore();
+
+                const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
+                if (labelText.trim()) {
+                  const l = layerMap.current.get(pt.layerId);
+                  const layout = resolveCadTextLayout(pt.attributes, l, dxfMeta);
+                  const nextRot = layout.rotationDeg + angleDeg;
+                  const pxH = Math.max(1.2, layout.height * view.zoom);
+                  ctx.save();
+                  ctx.translate(sp.x, sp.y);
+                  if (nextRot) ctx.rotate((-nextRot * Math.PI) / 180);
+                  if (layout.xScale !== 1) ctx.scale(layout.xScale, 1);
+                  if (layout.obliqueDeg) {
+                    ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
+                  }
+                  ctx.font = `400 ${pxH}px ${activeFontCss}`;
+                  ctx.textAlign = layout.textAlign;
+                  ctx.textBaseline = layout.textBaseline;
+                  ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+                  ctx.fillText(labelText, 0, 0);
+                  ctx.restore();
+                }
+              } else {
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+              }
+            }
+            for (const ln of lines) {
+              if (!selectedSet.has(ln.id)) continue;
+              const sp1 = getScreen(rotatePointAroundBase(ln.start, base, angleDeg));
+              const sp2 = getScreen(rotatePointAroundBase(ln.end, base, angleDeg));
+              ctx.beginPath();
+              ctx.moveTo(sp1.x, sp1.y);
+              ctx.lineTo(sp2.x, sp2.y);
+              ctx.stroke();
+            }
+            for (const pl of polylines) {
+              if (!selectedSet.has(pl.id) || pl.points.length < 2) continue;
+              ctx.beginPath();
+              const p0 = getScreen(rotatePointAroundBase(pl.points[0], base, angleDeg));
+              ctx.moveTo(p0.x, p0.y);
+              for (let i = 1; i < pl.points.length; i++) {
+                const pi = getScreen(rotatePointAroundBase(pl.points[i], base, angleDeg));
+                ctx.lineTo(pi.x, pi.y);
+              }
+              if (pl.isClosed) ctx.closePath();
+              ctx.stroke();
+            }
+            for (const pg of polygons) {
+              if (!selectedSet.has(pg.id) || pg.points.length < 3) continue;
+              ctx.beginPath();
+              const p0 = getScreen(rotatePointAroundBase(pg.points[0], base, angleDeg));
+              ctx.moveTo(p0.x, p0.y);
+              for (let i = 1; i < pg.points.length; i++) {
+                const pi = getScreen(rotatePointAroundBase(pg.points[i], base, angleDeg));
+                ctx.lineTo(pi.x, pi.y);
+              }
+              ctx.closePath();
+              ctx.stroke();
+            }
+            for (const t of texts) {
+              if (!selectedSet.has(t.id)) continue;
+              const rp = rotatePointAroundBase({ x: t.x, y: t.y }, base, angleDeg);
+              const sp = getScreen(rp);
+              if (isCadMode) {
+                ctx.save();
+                ctx.setLineDash([]);
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1.3;
+                ctx.strokeRect(sp.x - 3.5, sp.y - 3.5, 7, 7);
+                ctx.restore();
+
+                const l = layerMap.current.get(t.layerId);
+                const layout = resolveCadTextLayout(t.attributes, l, dxfMeta, t.height, t.rotation);
+                const nextRot = layout.rotationDeg + angleDeg;
+                const pxH = Math.max(1.2, layout.height * view.zoom);
+                ctx.save();
+                ctx.translate(sp.x, sp.y);
+                if (nextRot) ctx.rotate((-nextRot * Math.PI) / 180);
+                if (layout.xScale !== 1) ctx.scale(layout.xScale, 1);
+                if (layout.obliqueDeg) {
+                  ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
+                }
+                ctx.font = `400 ${pxH}px ${activeFontCss}`;
+                ctx.textAlign = layout.textAlign;
+                ctx.textBaseline = layout.textBaseline;
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+                ctx.fillText(t.text, 0, 0);
+                ctx.restore();
+              } else {
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+
+                const pxH = Math.max(9.5, t.height * view.zoom);
+                const nextRot = (t.rotation ?? 0) + angleDeg;
+                ctx.save();
+                ctx.translate(sp.x, sp.y);
+                if (nextRot) ctx.rotate((-nextRot * Math.PI) / 180);
+                ctx.font = `${labelWeight} ${pxH}px ${activeFontCss}`;
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'bottom';
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
+                ctx.fillText(t.text, 4, 0);
+                ctx.restore();
+              }
+            }
+
+            // Reference 0° ray + current ray + angle arc
+            const rayLenPx = Math.min(Math.max(Math.hypot(sDest.x - sBase.x, sDest.y - sBase.y), 24), 48);
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(sBase.x, sBase.y);
+            ctx.lineTo(sBase.x + rayLenPx, sBase.y);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(sBase.x, sBase.y);
+            ctx.lineTo(sDest.x, sDest.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            const arcR = Math.min(28, rayLenPx * 0.72);
+            const endRad = -(angleDeg * Math.PI) / 180;
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(sBase.x, sBase.y, arcR, 0, endRad, angleDeg > 0);
+            ctx.stroke();
+
+            ctx.fillStyle = '#38bdf8';
+            ctx.beginPath();
+            ctx.arc(sDest.x, sDest.y, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+
+            const normDeg = ((angleDeg % 360) + 360) % 360;
+            const label = `↻ ${angleDeg >= 0 ? '+' : ''}${angleDeg.toFixed(1)}° (${normDeg.toFixed(1)}°)`;
+            ctx.font = `10.5px ${CANVAS_MONO_FONT}`;
+            const tw = ctx.measureText(label).width;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(sDest.x + 12, sDest.y - 24, tw + 12, 20, 5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#fbbf24';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, sDest.x + 18, sDest.y - 14);
+          }
         }
         ctx.restore();
       } else if (tool === 'measure') {
@@ -3613,6 +4199,71 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       ctx.restore();
     }
 
+    // Capture crisp full-scene bitmap snapshot (before transient snap indicator) for smooth pan/zoom
+    if (!selectionBox && width > 0 && height > 0) {
+      const prevSnap = viewportSnapshotRef.current;
+      const snapshotUpToDate =
+        prevSnap !== null &&
+        prevSnap.panX === view.panX &&
+        prevSnap.panY === view.panY &&
+        prevSnap.zoom === view.zoom &&
+        prevSnap.width === width &&
+        prevSnap.height === height &&
+        prevSnap.dpr === dpr &&
+        prevSnap.viewMode === viewMode &&
+        prevSnap.theme === theme &&
+        prevSnap.points === points &&
+        prevSnap.lines === lines &&
+        prevSnap.polylines === polylines &&
+        prevSnap.polygons === polygons &&
+        prevSnap.texts === texts &&
+        prevSnap.layerLookup === layerLookup &&
+        prevSnap.selectedSet === selectedSet &&
+        prevSnap.mapConfig === mapConfig &&
+        prevSnap.labelFont === labelFont &&
+        prevSnap.dxfMeta === dxfMeta &&
+        prevSnap.tileRenderTick === tileRenderTick &&
+        prevSnap.fontsLoadedTick === fontsLoadedTick &&
+        prevSnap.gpsWorldPos === gpsWorldPos;
+
+      if (!snapshotUpToDate) {
+        const snapCanvas = prevSnap?.canvas || document.createElement('canvas');
+        if (snapCanvas.width !== canvas.width || snapCanvas.height !== canvas.height) {
+          snapCanvas.width = canvas.width;
+          snapCanvas.height = canvas.height;
+        }
+        const snapCtx = snapCanvas.getContext('2d');
+        if (snapCtx) {
+          snapCtx.clearRect(0, 0, snapCanvas.width, snapCanvas.height);
+          snapCtx.drawImage(canvas, 0, 0);
+          viewportSnapshotRef.current = {
+            canvas: snapCanvas,
+            panX: view.panX,
+            panY: view.panY,
+            zoom: view.zoom,
+            width,
+            height,
+            dpr,
+            viewMode,
+            theme,
+            points,
+            lines,
+            polylines,
+            polygons,
+            texts,
+            layerLookup,
+            selectedSet,
+            mapConfig,
+            labelFont,
+            dxfMeta,
+            tileRenderTick,
+            fontsLoadedTick,
+            gpsWorldPos
+          };
+        }
+      }
+    }
+
     // 10. Magnetic Snap Indicator
     if (activeSnap) {
       const snapSp = getScreen(activeSnap.point);
@@ -3663,7 +4314,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     isMapInteracting,
     scheduleTileRedraw,
     handleTileError,
-    gpsWorldPos
+    gpsWorldPos,
+    viewMode,
+    dxfMeta
   ]);
 
   const activeMapSpec = VWORLD_LAYERS.find(l => l.id === mapConfig.layer);
@@ -3684,8 +4337,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         onDoubleClick={handleDoubleClick}
       />
 
-      {/* VWorld Attribution Watermark when Map is Active */}
-      {mapConfig.layer !== 'off' && (
+      {/* VWorld Attribution Watermark when Map is Active (GIS mode only) */}
+      {viewMode !== 'cad' && mapConfig.layer !== 'off' && (
         <div className="pointer-events-none absolute left-3 bottom-1 sm:bottom-2 z-10 px-2 py-0.5 rounded-md bg-slate-950/60 text-slate-200 text-[9px] font-sans backdrop-blur-sm border border-white/10">
           © VWorld (국토교통부) · {mapConfig.sourceCrs}
         </div>
@@ -3693,7 +4346,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
 
       {/* Floating Map Overlay Selector + AutoCAD Z-E (Zoom Extents) Button */}
       <div className="absolute right-3.5 bottom-20 sm:bottom-7 z-20 pointer-events-none flex flex-col items-end gap-2">
-        {mapMenuOpen && (
+        {viewMode !== 'cad' && mapMenuOpen && (
           <div className="pointer-events-auto w-72 max-w-[calc(100vw-28px)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 rounded-2xl shadow-2xl p-3 space-y-2.5 animate-in fade-in slide-in-from-bottom-2 duration-150">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
               <div className="flex items-center gap-1.5">
@@ -3832,17 +4485,36 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         </button>
 
         <button
-          onClick={() => setMapMenuOpen(prev => !prev)}
-          title="VWorld 배경지도 설정"
-          className={`pointer-events-auto flex items-center gap-1.5 px-2.5 py-2.5 rounded-2xl shadow-xl backdrop-blur-md border transition active:scale-95 ${
-            mapConfig.layer !== 'off'
-              ? 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400 shadow-sky-600/30'
-              : 'bg-white/90 dark:bg-slate-900/90 hover:bg-sky-600 text-slate-700 dark:text-slate-200 hover:text-white border-slate-200 dark:border-slate-700 hover:border-sky-500'
+          onClick={() => {
+            if (viewMode === 'cad') {
+              showNodeHint('CAD 모드에서는 배경지도가 잠겨 있습니다. GIS 모드에서 전환하세요.');
+              return;
+            }
+            setMapMenuOpen(prev => !prev);
+          }}
+          title={
+            viewMode === 'cad'
+              ? 'CAD 모드에서는 VWorld 배경지도가 잠겨 있습니다 (GIS 모드 전용)'
+              : 'VWorld 배경지도 설정'
+          }
+          aria-disabled={viewMode === 'cad'}
+          className={`pointer-events-auto relative flex items-center gap-1.5 px-2.5 py-2.5 rounded-2xl shadow-xl backdrop-blur-md border transition active:scale-95 ${
+            viewMode === 'cad'
+              ? 'bg-slate-200/80 dark:bg-slate-900/70 text-slate-400 dark:text-slate-500 border-slate-300/80 dark:border-slate-700/80 cursor-not-allowed'
+              : mapConfig.layer !== 'off'
+                ? 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400 shadow-sky-600/30'
+                : 'bg-white/90 dark:bg-slate-900/90 hover:bg-sky-600 text-slate-700 dark:text-slate-200 hover:text-white border-slate-200 dark:border-slate-700 hover:border-sky-500'
           }`}
         >
           <MapIcon className="w-5 h-5" />
-          {activeMapSpec && (
-            <span className="text-[11px] font-bold pr-0.5">{activeMapSpec.shortLabel}</span>
+          {viewMode === 'cad' ? (
+            <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-700 dark:bg-slate-800 border border-white/80 dark:border-slate-600 flex items-center justify-center shadow">
+              <Lock className="w-2.5 h-2.5 text-amber-400" />
+            </span>
+          ) : (
+            activeMapSpec && (
+              <span className="text-[11px] font-bold pr-0.5">{activeMapSpec.shortLabel}</span>
+            )
           )}
         </button>
 
