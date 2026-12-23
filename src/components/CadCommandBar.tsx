@@ -179,7 +179,7 @@ export const CadCommandBar: React.FC<CadCommandBarProps> = ({
         : 'text-slate-500 dark:text-slate-400';
 
   return (
-    <div className="relative z-40 shrink-0 w-full bg-white/95 dark:bg-slate-950/95 border-t border-slate-200 dark:border-slate-800 backdrop-blur-md select-none">
+    <div className="relative z-40 shrink-0 w-full pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-slate-950/95 border-t border-slate-200 dark:border-slate-800 backdrop-blur-md select-none">
       {/* Autocomplete Popup */}
       {suggestions.length > 0 && (
         <div className="absolute left-0 right-0 bottom-full bg-white/98 dark:bg-slate-900/98 border-t border-slate-200 dark:border-slate-700 shadow-2xl max-h-56 overflow-y-auto">

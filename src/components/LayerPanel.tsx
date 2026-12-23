@@ -78,7 +78,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({
   };
 
   return (
-    <div className="fixed bottom-20 left-2 right-2 mx-auto max-w-sm max-h-[65vh] sm:mx-0 sm:right-auto sm:bottom-auto sm:absolute sm:left-[72px] sm:top-1/2 sm:-translate-y-1/2 sm:w-80 sm:max-w-[calc(100vw-88px)] sm:max-h-[calc(100%-24px)] z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/80 rounded-2xl shadow-2xl p-3 flex flex-col gap-2.5 animate-in fade-in zoom-in-95 duration-150">
+    <div className="absolute bottom-20 left-2 right-2 mx-auto max-w-sm max-h-[calc(100%-92px)] sm:mx-0 sm:right-auto sm:bottom-auto sm:left-[72px] sm:top-1/2 sm:-translate-y-1/2 sm:w-80 sm:max-w-[calc(100vw-88px)] sm:max-h-[calc(100%-24px)] z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/80 rounded-2xl shadow-2xl p-3 flex flex-col gap-2.5 animate-in fade-in zoom-in-95 duration-150">
       {/* Header */}
       <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
         <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">도면 레이어</h2>

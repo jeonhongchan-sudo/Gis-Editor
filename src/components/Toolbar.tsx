@@ -534,7 +534,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
       {/* Label Font Settings Popover (Anchored to Left Dock on sm+, Above Bottom Dock on Mobile) */}
       {fontPanelOpen && (
-        <div className="fixed bottom-20 left-2 right-2 mx-auto max-w-sm max-h-[68vh] sm:mx-0 sm:right-auto sm:bottom-auto sm:absolute sm:left-[72px] sm:top-1/2 sm:-translate-y-1/2 sm:w-76 sm:max-w-[calc(100vw-88px)] sm:max-h-[calc(100%-24px)] overflow-y-auto z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 rounded-2xl shadow-2xl p-3.5 space-y-3 animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute bottom-20 left-2 right-2 mx-auto max-w-sm max-h-[calc(100%-92px)] sm:mx-0 sm:right-auto sm:bottom-auto sm:left-[72px] sm:top-1/2 sm:-translate-y-1/2 sm:w-76 sm:max-w-[calc(100vw-88px)] sm:max-h-[calc(100%-24px)] overflow-y-auto z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 rounded-2xl shadow-2xl p-3.5 space-y-3 animate-in fade-in zoom-in-95 duration-150">
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
             <div className="flex items-center gap-1.5">
               <Type className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -690,7 +690,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       )}
 
       {/* 2. Mobile Portrait Bottom Dock (< sm) */}
-      <div className="sm:hidden fixed bottom-2.5 left-2 right-2 z-20 flex flex-col items-center">
+      <div className="sm:hidden absolute bottom-2.5 left-2 right-2 z-20 flex flex-col items-center">
         {/* Submenu Drawer Above Bottom Dock */}
         {openMenuMeta && (
           <div className="mb-2 w-full max-w-md bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 p-2.5 rounded-2xl shadow-2xl space-y-2 animate-in fade-in slide-in-from-bottom-2 duration-150">
