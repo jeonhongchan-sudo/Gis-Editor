@@ -516,6 +516,88 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     return set;
   }, [selectedEntityIds, selectedEntityId]);
 
+  // Precomputed CAD-mode text layout & affine matrix coefficients (avoids per-frame attribute parsing & trig)
+  type CachedCadTextMeta = {
+    text: string;
+    height: number;
+    textAlign: CanvasTextAlign;
+    textBaseline: CanvasTextBaseline;
+    xScale: number;
+    isSimple: boolean;
+    mA: number;
+    mB: number;
+    mC: number;
+    mD: number;
+  };
+
+  const buildCachedCadMeta = (
+    text: string,
+    attrs: Record<string, string | number> | undefined,
+    layer: CADLayer | undefined,
+    meta: DxfDrawingMeta | undefined,
+    fallbackHeight?: number,
+    fallbackRotation?: number
+  ): CachedCadTextMeta | null => {
+    if (!text || !text.trim()) return null;
+    const layout = resolveCadTextLayout(attrs, layer, meta, fallbackHeight, fallbackRotation);
+    const isSimple = layout.rotationDeg === 0 && layout.xScale === 1 && layout.obliqueDeg === 0;
+    if (isSimple) {
+      return {
+        text,
+        height: layout.height,
+        textAlign: layout.textAlign,
+        textBaseline: layout.textBaseline,
+        xScale: 1,
+        isSimple: true,
+        mA: 1,
+        mB: 0,
+        mC: 0,
+        mD: 1
+      };
+    }
+    const theta = (-layout.rotationDeg * Math.PI) / 180;
+    const cos = Math.cos(theta);
+    const sin = Math.sin(theta);
+    const skewX = layout.obliqueDeg ? -Math.tan((layout.obliqueDeg * Math.PI) / 180) : 0;
+    const mA = cos * layout.xScale;
+    const mB = sin * layout.xScale;
+    const mC = mA * skewX - sin;
+    const mD = mB * skewX + cos;
+    return {
+      text,
+      height: layout.height,
+      textAlign: layout.textAlign,
+      textBaseline: layout.textBaseline,
+      xScale: layout.xScale,
+      isSimple: false,
+      mA,
+      mB,
+      mC,
+      mD
+    };
+  };
+
+  const pointCadMetaCache = useMemo<(CachedCadTextMeta | null)[] | null>(() => {
+    if (viewMode !== 'cad') return null;
+    const out = new Array<CachedCadTextMeta | null>(points.length);
+    for (let i = 0; i < points.length; i++) {
+      const pt = points[i];
+      const rawText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
+      out[i] = buildCachedCadMeta(rawText, pt.attributes, layerLookup.get(pt.layerId), dxfMeta);
+    }
+    return out;
+  }, [viewMode, points, layerLookup, dxfMeta]);
+
+  const textCadMetaCache = useMemo<(CachedCadTextMeta | null)[] | null>(() => {
+    if (viewMode !== 'cad') return null;
+    const out = new Array<CachedCadTextMeta | null>(texts.length);
+    for (let i = 0; i < texts.length; i++) {
+      const txt = texts[i];
+      out[i] = buildCachedCadMeta(txt.text, txt.attributes, layerLookup.get(txt.layerId), dxfMeta, txt.height, txt.rotation);
+    }
+    return out;
+  }, [viewMode, texts, layerLookup, dxfMeta]);
+
   // Coordinate transforms
   const worldToScreen = useCallback((world: Point2D, width: number, height: number) => {
     const cx = width / 2;
@@ -2425,194 +2507,278 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       }
     });
 
-    // 6. Render Survey Points & Nodes (with QGIS Dynamic Label Collision Avoidance)
-    const visiblePoints: CADPoint[] = [];
-    for (let i = 0; i < points.length; i++) {
-      const pt = points[i];
-      if (pt.x < visMinX || pt.x > visMaxX || pt.y < visMinY || pt.y > visMaxY) continue;
-      const layer = layerMap.current.get(pt.layerId);
-      if (layer && !layer.visible) continue;
-      visiblePoints.push(pt);
-    }
-
+    // 6. Render Survey Points & Nodes (CAD True-Scale Direct Path vs. QGIS Dynamic Label Collision Avoidance)
     const isCadMode = viewMode === 'cad';
 
-    // Step A: Draw point geometry (GIS mode) or selection grip only (CAD mode)
-    ctx.lineWidth = 1.5;
-    const pointScreenCoords = new Map<string, { x: number; y: number }>();
-
-    for (let i = 0; i < visiblePoints.length; i++) {
-      const pt = visiblePoints[i];
-      const sp = getScreen(pt);
-      pointScreenCoords.set(pt.id, sp);
-      const isSelected = selectedSet.has(pt.id);
-
-      if (isCadMode) {
-        if (isSelected) {
-          ctx.save();
-          ctx.strokeStyle = '#f59e0b';
-          ctx.fillStyle = '#fbbf24';
-          ctx.lineWidth = 1.5;
-          ctx.strokeRect(sp.x - 4, sp.y - 4, 8, 8);
-          ctx.beginPath();
-          ctx.moveTo(sp.x - 7, sp.y);
-          ctx.lineTo(sp.x + 7, sp.y);
-          ctx.moveTo(sp.x, sp.y - 7);
-          ctx.lineTo(sp.x, sp.y + 7);
-          ctx.stroke();
-          ctx.restore();
-        }
-        continue;
-      }
-
-      const layer = layerMap.current.get(pt.layerId);
-      const attrs = pt.attributes || {};
-      const sizeStr = String(attrs['marker-size'] ?? attrs['marker-siz'] ?? 'medium').trim().toLowerCase();
-      const symbolStr = String(attrs['marker-symbol'] ?? attrs['marker-sym'] ?? 'circle').trim().toLowerCase();
-      const r = (sizeStr === 'minimum' || sizeStr === 'min' || sizeStr === 'small')
-        ? 2.5
-        : (sizeStr === 'max' || sizeStr === 'maximum' || sizeStr === 'large')
-          ? 6.5
-          : 4;
-
-      if (isSelected) {
-        // Multi-select glow ring
-        ctx.strokeStyle = '#f59e0b';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(sp.x, sp.y, r + 4, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      const ptColor = isSelected ? '#fbbf24' : (pt.color || layer?.color || '#ef4444');
-      ctx.strokeStyle = ptColor;
-      ctx.fillStyle = ptColor;
-      ctx.lineWidth = 1.5;
-
-      if (symbolStr === 'circle') {
-        ctx.beginPath();
-        ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (symbolStr === 'square') {
-        ctx.fillRect(sp.x - r, sp.y - r, r * 2, r * 2);
-      } else if (symbolStr === 'triangle') {
-        const h = r * 1.25;
-        ctx.beginPath();
-        ctx.moveTo(sp.x, sp.y - h);
-        ctx.lineTo(sp.x + h * 0.9, sp.y + h * 0.75);
-        ctx.lineTo(sp.x - h * 0.9, sp.y + h * 0.75);
-        ctx.closePath();
-        ctx.fill();
-      } else if (symbolStr === 'diamond') {
-        const d = r * 1.25;
-        ctx.beginPath();
-        ctx.moveTo(sp.x, sp.y - d);
-        ctx.lineTo(sp.x + d, sp.y);
-        ctx.lineTo(sp.x, sp.y + d);
-        ctx.lineTo(sp.x - d, sp.y);
-        ctx.closePath();
-        ctx.fill();
-      } else if (symbolStr === 'cross') {
-        const c = r * 1.35;
-        ctx.lineWidth = isSelected ? 2.5 : 2;
-        ctx.beginPath();
-        ctx.moveTo(sp.x - c, sp.y);
-        ctx.lineTo(sp.x + c, sp.y);
-        ctx.moveTo(sp.x, sp.y - c);
-        ctx.lineTo(sp.x, sp.y + c);
-        ctx.stroke();
-      } else if (symbolStr === 'star') {
-        const outerR = r * 1.35;
-        const innerR = r * 0.58;
-        ctx.beginPath();
-        for (let k = 0; k < 10; k++) {
-          const rad = k % 2 === 0 ? outerR : innerR;
-          const angle = (Math.PI / 5) * k - Math.PI / 2;
-          const px = sp.x + Math.cos(angle) * rad;
-          const py = sp.y + Math.sin(angle) * rad;
-          if (k === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.fill();
-      } else {
-        // Default 'marker': circle + crosshair
-        ctx.beginPath();
-        ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
-        ctx.stroke();
-
-        const c = r * 1.45;
-        ctx.beginPath();
-        ctx.moveTo(sp.x - c, sp.y);
-        ctx.lineTo(sp.x + c, sp.y);
-        ctx.moveTo(sp.x, sp.y - c);
-        ctx.lineTo(sp.x, sp.y + c);
-        ctx.stroke();
-      }
-    }
-
-    // Step B: CAD Fixed-Coordinate True-Scale Text vs. QGIS Dynamic Label Placement
     if (isCadMode) {
-      for (let i = 0; i < visiblePoints.length; i++) {
-        const pt = visiblePoints[i];
-        const sp = pointScreenCoords.get(pt.id);
-        if (!sp) continue;
+      let lastFont = '';
+      let lastAlign: CanvasTextAlign | '' = '';
+      let lastBaseline: CanvasTextBaseline | '' = '';
+      let lastFill = '';
+      let isTransformed = false;
+      const defaultFill = isLightBackdrop ? '#0f172a' : '#f8fafc';
+      const selectedFill = isLightBackdrop ? '#d97706' : '#fbbf24';
+
+      const drawCadCachedText = (
+        sx: number,
+        sy: number,
+        meta: CachedCadTextMeta,
+        pxHeight: number,
+        fillColor: string,
+        isSelected: boolean
+      ) => {
+        const fontSpec = `400 ${pxHeight}px ${activeFontCss}`;
+        if (fontSpec !== lastFont) {
+          ctx.font = fontSpec;
+          lastFont = fontSpec;
+        }
+        if (meta.textAlign !== lastAlign) {
+          ctx.textAlign = meta.textAlign;
+          lastAlign = meta.textAlign;
+        }
+        if (meta.textBaseline !== lastBaseline) {
+          ctx.textBaseline = meta.textBaseline;
+          lastBaseline = meta.textBaseline;
+        }
+        if (fillColor !== lastFill) {
+          ctx.fillStyle = fillColor;
+          lastFill = fillColor;
+        }
+
+        if (meta.isSimple) {
+          if (isTransformed) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            isTransformed = false;
+          }
+          ctx.fillText(meta.text, sx, sy);
+          if (isSelected) {
+            const tw = ctx.measureText(meta.text).width;
+            const bounds = getCadTextLocalBounds(tw, pxHeight, meta.textAlign, meta.textBaseline);
+            ctx.save();
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(
+              sx + bounds.minX - 2,
+              sy + bounds.minY - 2,
+              (bounds.maxX - bounds.minX) + 4,
+              (bounds.maxY - bounds.minY) + 4
+            );
+            ctx.restore();
+          }
+        } else {
+          ctx.setTransform(
+            dpr * meta.mA,
+            dpr * meta.mB,
+            dpr * meta.mC,
+            dpr * meta.mD,
+            dpr * sx,
+            dpr * sy
+          );
+          isTransformed = true;
+          ctx.fillText(meta.text, 0, 0);
+          if (isSelected) {
+            const tw = ctx.measureText(meta.text).width;
+            const bounds = getCadTextLocalBounds(tw, pxHeight, meta.textAlign, meta.textBaseline);
+            ctx.save();
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 1.2 / Math.max(meta.xScale, 0.2);
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(
+              bounds.minX - 2,
+              bounds.minY - 2,
+              (bounds.maxX - bounds.minX) + 4,
+              (bounds.maxY - bounds.minY) + 4
+            );
+            ctx.restore();
+          }
+        }
+      };
+
+      const halfW = width * 0.5;
+      const halfH = height * 0.5;
+      const z = view.zoom;
+      const px0 = view.panX;
+      const py0 = view.panY;
+
+      // Single pass over points (no visiblePoints array or pointScreenCoords Map allocation in CAD mode)
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        if (pt.x < visMinX || pt.x > visMaxX || pt.y < visMinY || pt.y > visMaxY) continue;
+        const layerRef = layerMap.current.get(pt.layerId);
+        if (layerRef && !layerRef.visible) continue;
 
         const isSelected = selectedSet.has(pt.id);
-        const layerRef = layerMap.current.get(pt.layerId);
-        const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
-        if (!labelText.trim()) continue;
-
-        const layout = resolveCadTextLayout(pt.attributes, layerRef, dxfMeta);
-        const pxHeight = layout.height * view.zoom;
-        if (pxHeight < 1.2 && !isSelected) continue;
-
-        const drawHeight = Math.max(1.2, pxHeight);
-        ctx.save();
-        ctx.translate(sp.x, sp.y);
-        if (layout.rotationDeg) {
-          ctx.rotate((-layout.rotationDeg * Math.PI) / 180);
-        }
-        if (layout.xScale !== 1) {
-          ctx.scale(layout.xScale, 1);
-        }
-        if (layout.obliqueDeg) {
-          ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
-        }
-
-        ctx.font = `400 ${drawHeight}px ${activeFontCss}`;
-        ctx.textAlign = layout.textAlign;
-        ctx.textBaseline = layout.textBaseline;
-
-        if (mapActive) {
-          ctx.lineJoin = 'round';
-          ctx.lineWidth = Math.max(1.2, Math.min(2.4, drawHeight * 0.14));
-          ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.85)' : 'rgba(9, 13, 22, 0.78)';
-          ctx.strokeText(labelText, 0, 0);
-        }
-
-        ctx.fillStyle = isSelected
-          ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-          : (pt.color || layerRef?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'));
-        ctx.fillText(labelText, 0, 0);
+        const sx = halfW + (pt.x - px0) * z;
+        const sy = halfH - (pt.y - py0) * z;
 
         if (isSelected) {
-          const tw = ctx.measureText(labelText).width;
-          const bounds = getCadTextLocalBounds(tw, drawHeight, layout.textAlign, layout.textBaseline);
+          if (isTransformed) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            isTransformed = false;
+          }
           ctx.strokeStyle = '#f59e0b';
-          ctx.lineWidth = 1.2 / Math.max(layout.xScale, 0.2);
-          ctx.setLineDash([4, 3]);
-          ctx.strokeRect(
-            bounds.minX - 2,
-            bounds.minY - 2,
-            (bounds.maxX - bounds.minX) + 4,
-            (bounds.maxY - bounds.minY) + 4
-          );
-          ctx.setLineDash([]);
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sx - 4, sy - 4, 8, 8);
+          ctx.beginPath();
+          ctx.moveTo(sx - 7, sy);
+          ctx.lineTo(sx + 7, sy);
+          ctx.moveTo(sx, sy - 7);
+          ctx.lineTo(sx, sy + 7);
+          ctx.stroke();
         }
-        ctx.restore();
+
+        const meta = pointCadMetaCache ? pointCadMetaCache[i] : null;
+        if (!meta) continue;
+
+        const pxHeight = meta.height * z;
+        if (pxHeight < 2.2 && !isSelected) continue;
+        const drawHeight = isSelected ? Math.max(1.2, pxHeight) : pxHeight;
+        const fill = isSelected ? selectedFill : (pt.color || layerRef?.color || defaultFill);
+        drawCadCachedText(sx, sy, meta, drawHeight, fill, isSelected);
+      }
+
+      // 7. Render CAD Text Entities in same cached-state loop
+      for (let i = 0; i < texts.length; i++) {
+        const txt = texts[i];
+        if (txt.x < visMinX || txt.x > visMaxX || txt.y < visMinY || txt.y > visMaxY) continue;
+        const tLayer = layerMap.current.get(txt.layerId);
+        if (tLayer && !tLayer.visible) continue;
+
+        const isSelected = selectedSet.has(txt.id);
+        const meta = textCadMetaCache ? textCadMetaCache[i] : null;
+        if (!meta) continue;
+
+        const pxHeight = meta.height * z;
+        if (pxHeight < 2.2 && !isSelected) continue;
+        const sx = halfW + (txt.x - px0) * z;
+        const sy = halfH - (txt.y - py0) * z;
+
+        if (isSelected) {
+          if (isTransformed) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            isTransformed = false;
+          }
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sx - 4, sy - 4, 8, 8);
+        }
+
+        const drawHeight = isSelected ? Math.max(1.2, pxHeight) : pxHeight;
+        const fill = isSelected ? selectedFill : (txt.color || tLayer?.color || defaultFill);
+        drawCadCachedText(sx, sy, meta, drawHeight, fill, isSelected);
+      }
+
+      if (isTransformed) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
     } else {
+      const visiblePoints: CADPoint[] = [];
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        if (pt.x < visMinX || pt.x > visMaxX || pt.y < visMinY || pt.y > visMaxY) continue;
+        const layer = layerMap.current.get(pt.layerId);
+        if (layer && !layer.visible) continue;
+        visiblePoints.push(pt);
+      }
+
+      // Step A: Draw point geometry (GIS mode)
+      ctx.lineWidth = 1.5;
+      const pointScreenCoords = new Map<string, { x: number; y: number }>();
+
+      for (let i = 0; i < visiblePoints.length; i++) {
+        const pt = visiblePoints[i];
+        const sp = getScreen(pt);
+        pointScreenCoords.set(pt.id, sp);
+        const isSelected = selectedSet.has(pt.id);
+
+        const layer = layerMap.current.get(pt.layerId);
+        const attrs = pt.attributes || {};
+        const sizeStr = String(attrs['marker-size'] ?? attrs['marker-siz'] ?? 'medium').trim().toLowerCase();
+        const symbolStr = String(attrs['marker-symbol'] ?? attrs['marker-sym'] ?? 'circle').trim().toLowerCase();
+        const r = (sizeStr === 'minimum' || sizeStr === 'min' || sizeStr === 'small')
+          ? 2.5
+          : (sizeStr === 'max' || sizeStr === 'maximum' || sizeStr === 'large')
+            ? 6.5
+            : 4;
+
+        if (isSelected) {
+          // Multi-select glow ring
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, r + 4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        const ptColor = isSelected ? '#fbbf24' : (pt.color || layer?.color || '#ef4444');
+        ctx.strokeStyle = ptColor;
+        ctx.fillStyle = ptColor;
+        ctx.lineWidth = 1.5;
+
+        if (symbolStr === 'circle') {
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (symbolStr === 'square') {
+          ctx.fillRect(sp.x - r, sp.y - r, r * 2, r * 2);
+        } else if (symbolStr === 'triangle') {
+          const h = r * 1.25;
+          ctx.beginPath();
+          ctx.moveTo(sp.x, sp.y - h);
+          ctx.lineTo(sp.x + h * 0.9, sp.y + h * 0.75);
+          ctx.lineTo(sp.x - h * 0.9, sp.y + h * 0.75);
+          ctx.closePath();
+          ctx.fill();
+        } else if (symbolStr === 'diamond') {
+          const d = r * 1.25;
+          ctx.beginPath();
+          ctx.moveTo(sp.x, sp.y - d);
+          ctx.lineTo(sp.x + d, sp.y);
+          ctx.lineTo(sp.x, sp.y + d);
+          ctx.lineTo(sp.x - d, sp.y);
+          ctx.closePath();
+          ctx.fill();
+        } else if (symbolStr === 'cross') {
+          const c = r * 1.35;
+          ctx.lineWidth = isSelected ? 2.5 : 2;
+          ctx.beginPath();
+          ctx.moveTo(sp.x - c, sp.y);
+          ctx.lineTo(sp.x + c, sp.y);
+          ctx.moveTo(sp.x, sp.y - c);
+          ctx.lineTo(sp.x, sp.y + c);
+          ctx.stroke();
+        } else if (symbolStr === 'star') {
+          const outerR = r * 1.35;
+          const innerR = r * 0.58;
+          ctx.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const rad = k % 2 === 0 ? outerR : innerR;
+            const angle = (Math.PI / 5) * k - Math.PI / 2;
+            const px = sp.x + Math.cos(angle) * rad;
+            const py = sp.y + Math.sin(angle) * rad;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          // Default 'marker': circle + crosshair
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          const c = r * 1.45;
+          ctx.beginPath();
+          ctx.moveTo(sp.x - c, sp.y);
+          ctx.lineTo(sp.x + c, sp.y);
+          ctx.moveTo(sp.x, sp.y - c);
+          ctx.lineTo(sp.x, sp.y + c);
+          ctx.stroke();
+        }
+      }
+
+      // Step B: QGIS Dynamic Label Placement
       const showPointLabels = (visiblePoints.length <= 2500 && view.zoom > 0.0001) || selectedSet.size > 0;
       if (showPointLabels) {
         // Keep track of screen bounding boxes already occupied by points or labels
@@ -2793,8 +2959,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       }
     }
 
-    // 7. Render Text Entities & Anchor Nodes
-    for (let i = 0; i < texts.length; i++) {
+    // 7. Render Text Entities & Anchor Nodes (GIS mode; CAD mode rendered in Step 6 fast loop)
+    if (!isCadMode) for (let i = 0; i < texts.length; i++) {
       const txt = texts[i];
       if (txt.x < visMinX || txt.x > visMaxX || txt.y < visMinY || txt.y > visMaxY) continue;
       const tLayer = layerMap.current.get(txt.layerId);
@@ -2802,63 +2968,6 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
 
       const sp = getScreen({ x: txt.x, y: txt.y });
       const isSelected = selectedSet.has(txt.id);
-
-      if (isCadMode) {
-        const layout = resolveCadTextLayout(txt.attributes, tLayer, dxfMeta, txt.height, txt.rotation);
-        const pxHeight = layout.height * view.zoom;
-        if (pxHeight < 1.2 && !isSelected) continue;
-
-        if (isSelected) {
-          ctx.save();
-          ctx.strokeStyle = '#f59e0b';
-          ctx.lineWidth = 1.5;
-          ctx.strokeRect(sp.x - 4, sp.y - 4, 8, 8);
-          ctx.restore();
-        }
-
-        const drawHeight = Math.max(1.2, pxHeight);
-        ctx.save();
-        ctx.translate(sp.x, sp.y);
-        if (layout.rotationDeg) {
-          ctx.rotate((-layout.rotationDeg * Math.PI) / 180);
-        }
-        if (layout.xScale !== 1) {
-          ctx.scale(layout.xScale, 1);
-        }
-        if (layout.obliqueDeg) {
-          ctx.transform(1, 0, -Math.tan((layout.obliqueDeg * Math.PI) / 180), 1, 0, 0);
-        }
-        ctx.font = `400 ${drawHeight}px ${activeFontCss}`;
-        ctx.textAlign = layout.textAlign;
-        ctx.textBaseline = layout.textBaseline;
-        if (mapActive) {
-          ctx.lineJoin = 'round';
-          ctx.lineWidth = Math.max(1.2, Math.min(2.4, drawHeight * 0.14));
-          ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.85)' : 'rgba(9, 13, 22, 0.78)';
-          ctx.strokeText(txt.text, 0, 0);
-        }
-        ctx.fillStyle = isSelected
-          ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-          : (txt.color || tLayer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'));
-        ctx.fillText(txt.text, 0, 0);
-
-        if (isSelected) {
-          const tw = ctx.measureText(txt.text).width;
-          const bounds = getCadTextLocalBounds(tw, drawHeight, layout.textAlign, layout.textBaseline);
-          ctx.strokeStyle = '#f59e0b';
-          ctx.lineWidth = 1.2 / Math.max(layout.xScale, 0.2);
-          ctx.setLineDash([4, 3]);
-          ctx.strokeRect(
-            bounds.minX - 2,
-            bounds.minY - 2,
-            (bounds.maxX - bounds.minX) + 4,
-            (bounds.maxY - bounds.minY) + 4
-          );
-          ctx.setLineDash([]);
-        }
-        ctx.restore();
-        continue;
-      }
 
       const pxHeight = txt.height * view.zoom;
       if (pxHeight < 0.2) continue; 
@@ -4316,7 +4425,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     handleTileError,
     gpsWorldPos,
     viewMode,
-    dxfMeta
+    dxfMeta,
+    pointCadMetaCache,
+    textCadMetaCache
   ]);
 
   const activeMapSpec = VWORLD_LAYERS.find(l => l.id === mapConfig.layer);
