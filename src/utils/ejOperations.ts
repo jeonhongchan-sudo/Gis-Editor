@@ -18,6 +18,7 @@ export const EJ_COLS = 10;
 const EJ_SETTINGS_KEY = 'ej_settings_v1';
 
 export interface EjCell {
+  /** > 0: pipe diameter (mm), < 0: spacer gap (|dia| meters), 0: empty slot */
   dia: number;
   hatch: boolean;
 }
@@ -29,6 +30,7 @@ export interface EjSettings {
   mat: EjMaterial;
   simdo: string;
   txtHt: string;
+  txtSt?: string;
   grid: EjGrid;
 }
 
@@ -68,6 +70,8 @@ export interface EjSectionCircle {
 export interface EjSectionPlan {
   corners: [Point2D, Point2D, Point2D, Point2D];
   circles: EjSectionCircle[];
+  drawW: number;
+  drawH: number;
 }
 
 export function makeEmptyEjGrid(): EjGrid {
@@ -82,6 +86,7 @@ export function getDefaultEjSettings(): EjSettings {
     mat: 'ELP',
     simdo: '',
     txtHt: '1.0',
+    txtSt: 'ghs',
     grid: makeEmptyEjGrid()
   };
 }
@@ -96,8 +101,15 @@ function normalizeGrid(raw: unknown): EjGrid {
     for (let c = 0; c < EJ_COLS; c++) {
       const cell = rawRow[c];
       const dia = Number(cell?.dia);
-      const safeDia = Number.isFinite(dia) && dia > 0 ? Math.round(dia) : 0;
-      row.push({ dia: safeDia, hatch: safeDia > 0 && Boolean(cell?.hatch) });
+      if (Number.isFinite(dia) && dia > 0) {
+        const safeDia = Math.round(dia);
+        row.push({ dia: safeDia, hatch: Boolean(cell?.hatch) });
+      } else if (Number.isFinite(dia) && dia < 0) {
+        const safeGap = -Number(Math.abs(dia).toFixed(4));
+        row.push({ dia: safeGap < 0 ? safeGap : 0, hatch: false });
+      } else {
+        row.push({ dia: 0, hatch: false });
+      }
     }
     grid.push(row);
   }
@@ -117,6 +129,7 @@ export function loadEjSettings(): EjSettings {
       mat,
       simdo: typeof parsed?.simdo === 'string' ? parsed.simdo : '',
       txtHt: typeof parsed?.txtHt === 'string' && parsed.txtHt.trim() ? parsed.txtHt : '1.0',
+      txtSt: typeof parsed?.txtSt === 'string' ? parsed.txtSt.trim() : 'ghs',
       grid: normalizeGrid(parsed?.grid)
     };
   } catch {
@@ -374,7 +387,10 @@ function rotAround(pt: Point2D, base: Point2D, rad: number): Point2D {
 }
 
 /**
- * Computes section bounding rectangle & circle positions matching EJ_KR `ej:draw_section`.
+ * Computes section bounding rectangle & circle positions matching updated EJ_KR `ej:draw_section`:
+ * - Pipes (`dia > 0`) pack tightly (`dia / 100` width)
+ * - Gaps (`dia < 0`) advance horizontally by `|dia|` meters
+ * - Empty slots (`dia === 0`) before a row's last occupied column advance by `slotSize = maxDia / 100`
  */
 export function computeEjSectionPlan(
   basePt: Point2D,
@@ -382,35 +398,57 @@ export function computeEjSectionPlan(
   secAngRad: number
 ): EjSectionPlan | null {
   let maxDia = 0;
-  let maxR = 0;
-  let maxC = 0;
+  let maxR = -1;
 
   for (let r = 0; r < grid.length; r++) {
     for (let c = 0; c < grid[r].length; c++) {
       const dia = grid[r][c].dia;
-      if (dia > 0) {
-        if (dia > maxDia) maxDia = dia;
+      if (dia !== 0) {
         if (r > maxR) maxR = r;
-        if (c > maxC) maxC = c;
+        if (dia > maxDia) maxDia = dia;
       }
     }
   }
-  if (maxDia <= 0) return null;
+  if (maxDia <= 0 || maxR < 0) return null;
 
   const slotSize = maxDia / 100.0;
-  const drawW = (maxC + 1) * slotSize;
 
   const rowHeights: number[] = [];
+  const rowLastCols: number[] = [];
+  let drawW = 0;
   let drawH = 0;
+
   for (let r = 0; r <= maxR; r++) {
     let rowMax = 0;
+    let rowLastC = -1;
     for (let c = 0; c < grid[r].length; c++) {
-      if (grid[r][c].dia > rowMax) rowMax = grid[r][c].dia;
+      const dia = grid[r][c].dia;
+      if (dia !== 0) {
+        rowLastC = c;
+        if (dia > rowMax) rowMax = dia;
+      }
     }
+    rowLastCols.push(rowLastC);
+
+    let rowW = 0;
+    for (let c = 0; c <= rowLastC; c++) {
+      const dia = grid[r][c].dia;
+      if (dia > 0) {
+        rowW += dia / 100.0;
+      } else if (dia < 0) {
+        rowW += Math.abs(dia);
+      } else {
+        rowW += slotSize;
+      }
+    }
+    if (rowW > drawW) drawW = rowW;
+
     const rowH = rowMax > 0 ? rowMax / 100.0 : slotSize;
     rowHeights.push(rowH);
     drawH += rowH;
   }
+
+  if (drawW <= 0 || drawH <= 0) return null;
 
   const bx = basePt.x;
   const by = basePt.y;
@@ -423,23 +461,31 @@ export function computeEjSectionPlan(
   let curY = by;
   for (let r = 0; r <= maxR; r++) {
     const rowH = rowHeights[r];
-    for (let c = 0; c < grid[r].length; c++) {
+    const rowLastC = rowLastCols[r];
+    let cx = bx;
+    for (let c = 0; c <= rowLastC; c++) {
       const cell = grid[r][c];
-      if (cell.dia <= 0) continue;
-      const cx = bx + c * slotSize + slotSize / 2;
-      const cy = curY + rowH / 2;
-      const center = rotAround({ x: cx, y: cy }, basePt, secAngRad);
-      circles.push({
-        center,
-        radius: cell.dia / 100.0 / 2.0,
-        dia: cell.dia,
-        hatch: cell.hatch
-      });
+      const dia = cell.dia;
+      if (dia > 0) {
+        const rad = dia / 100.0 / 2.0;
+        const center = rotAround({ x: cx + rad, y: curY + rowH / 2.0 }, basePt, secAngRad);
+        circles.push({
+          center,
+          radius: rad,
+          dia,
+          hatch: cell.hatch
+        });
+        cx += rad * 2.0;
+      } else if (dia < 0) {
+        cx += Math.abs(dia);
+      } else {
+        cx += slotSize;
+      }
     }
     curY += rowH;
   }
 
-  return { corners: [p1, p2, p3, p4], circles };
+  return { corners: [p1, p2, p3, p4], circles, drawW, drawH };
 }
 
 export function findNearestCorner(pt: Point2D, corners: Point2D[]): Point2D {
@@ -515,6 +561,10 @@ export function buildEjEntities(params: {
     attributes: { EJ_ENTITY: 'LEADER' }
   };
 
+  const txtStyleAttr: Record<string, string | number> = settings.txtSt?.trim()
+    ? { TEXTSTYLE: settings.txtSt.trim() }
+    : {};
+
   const mainTextId = `ej-txt-${stamp}`;
   const mainText: CADText = {
     id: mainTextId,
@@ -524,7 +574,7 @@ export function buildEjEntities(params: {
     height: leaderPlan.tht,
     rotation: leaderPlan.textRotDeg,
     layerId,
-    attributes: { EJ_ENTITY: 'TEXT', TXT_HALIGN: 0, TXT_VALIGN: 0 }
+    attributes: { EJ_ENTITY: 'TEXT', TXT_HALIGN: 0, TXT_VALIGN: 0, ...txtStyleAttr }
   };
 
   const subText: CADText | null =
@@ -537,7 +587,7 @@ export function buildEjEntities(params: {
           height: leaderPlan.tht,
           rotation: leaderPlan.textRotDeg,
           layerId,
-          attributes: { EJ_ENTITY: 'TEXT', TXT_HALIGN: 0, TXT_VALIGN: 0 }
+          attributes: { EJ_ENTITY: 'TEXT', TXT_HALIGN: 0, TXT_VALIGN: 0, ...txtStyleAttr }
         }
       : null;
 

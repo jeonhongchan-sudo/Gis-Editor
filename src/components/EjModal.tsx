@@ -14,6 +14,7 @@ import {
   EjMaterial,
   EjSettings,
   calcEjLayout,
+  computeEjSectionPlan,
   makeEmptyEjGrid
 } from '../utils/ejOperations';
 
@@ -25,6 +26,7 @@ interface EjModalProps {
 }
 
 const ROW_LABELS = ['1단(하)', '2단(중)', '3단(상)'];
+const QUICK_GAPS = [0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 1.5, 2.0];
 
 export const EjModal: React.FC<EjModalProps> = ({
   initialSettings,
@@ -36,32 +38,64 @@ export const EjModal: React.FC<EjModalProps> = ({
   const [mat, setMat] = useState<EjMaterial>(initialSettings.mat);
   const [simdo, setSimdo] = useState(initialSettings.simdo);
   const [txtHt, setTxtHt] = useState(initialSettings.txtHt);
+  const [txtSt, setTxtSt] = useState(initialSettings.txtSt ?? 'ghs');
   const [grid, setGrid] = useState<EjGrid>(() =>
     initialSettings.grid.map(row => row.map(c => ({ ...c })))
   );
 
   const [editing, setEditing] = useState<{ r: number; c: number } | null>(null);
-  const [cellDiaInput, setCellDiaInput] = useState('');
+  const [cellMode, setCellMode] = useState<'pipe' | 'gap'>('pipe');
+  const [cellValInput, setCellValInput] = useState('');
   const [cellHatch, setCellHatch] = useState(false);
 
   const layout = useMemo(() => calcEjLayout(grid, mat), [grid, mat]);
+  const sectionPreview = useMemo(
+    () => computeEjSectionPlan({ x: 0, y: 0 }, grid, 0),
+    [grid]
+  );
 
   const openCellEditor = (r: number, c: number) => {
     const cell = grid[r][c];
     setEditing({ r, c });
-    setCellDiaInput(cell.dia > 0 ? String(cell.dia) : '');
-    setCellHatch(cell.hatch);
+    if (cell.dia < 0) {
+      setCellMode('gap');
+      setCellValInput(Math.abs(cell.dia).toFixed(2).replace(/\.?0+$/, ''));
+      setCellHatch(false);
+    } else {
+      setCellMode('pipe');
+      setCellValInput(cell.dia > 0 ? String(cell.dia) : '');
+      setCellHatch(cell.hatch);
+    }
   };
 
-  const applyCell = (overrideDia?: number, overrideHatch?: boolean) => {
+  const applyCell = (
+    overrideVal?: number,
+    overrideHatch?: boolean,
+    overrideMode?: 'pipe' | 'gap'
+  ) => {
     if (!editing) return;
-    const rawDia = overrideDia !== undefined ? overrideDia : parseInt(cellDiaInput, 10);
-    const dia = Number.isFinite(rawDia) && rawDia > 0 ? rawDia : 0;
-    const hatch = dia > 0 && (overrideHatch !== undefined ? overrideHatch : cellHatch);
+    const activeMode = overrideMode ?? cellMode;
+    const rawNum =
+      overrideVal !== undefined ? overrideVal : parseFloat(cellValInput);
+
+    let nextDia = 0;
+    let nextHatch = false;
+    if (Number.isFinite(rawNum) && rawNum > 0) {
+      if (activeMode === 'gap') {
+        nextDia = -Number(rawNum.toFixed(4));
+        nextHatch = false;
+      } else {
+        nextDia = Math.round(rawNum);
+        nextHatch = overrideHatch !== undefined ? overrideHatch : cellHatch;
+      }
+    }
+
     setGrid(prev =>
       prev.map((row, ri) =>
         ri === editing.r
-          ? row.map((cell, ci) => (ci === editing.c ? { dia, hatch } : cell))
+          ? row.map((cell, ci) =>
+              ci === editing.c ? { dia: nextDia, hatch: nextHatch } : cell
+            )
           : row
       )
     );
@@ -73,7 +107,9 @@ export const EjModal: React.FC<EjModalProps> = ({
     setGrid(prev =>
       prev.map((row, ri) =>
         ri === editing.r
-          ? row.map((cell, ci) => (ci === editing.c ? { dia: 0, hatch: false } : cell))
+          ? row.map((cell, ci) =>
+              ci === editing.c ? { dia: 0, hatch: false } : cell
+            )
           : row
       )
     );
@@ -88,10 +124,23 @@ export const EjModal: React.FC<EjModalProps> = ({
       mat,
       simdo: simdo.trim(),
       txtHt: txtHt.trim() || '1.0',
+      txtSt: txtSt.trim(),
       grid
     };
     onConfirm(settings, layout);
   };
+
+  // Build SVG preview viewport metrics
+  const svgPreview = useMemo(() => {
+    const vbW = 420;
+    const vbH = 128;
+    if (!sectionPreview) return { vbW, vbH, scale: 1, ox: 0, oy: 0 };
+    const { drawW, drawH } = sectionPreview;
+    const scale = Math.min((vbW * 0.86) / drawW, (vbH * 0.78) / drawH);
+    const ox = (vbW - drawW * scale) / 2;
+    const oy = (vbH + drawH * scale) / 2;
+    return { vbW, vbH, scale, ox, oy };
+  }, [sectionPreview]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-2 sm:p-4">
@@ -107,7 +156,7 @@ export const EjModal: React.FC<EjModalProps> = ({
                 전기관로 제원 입력 및 단면 작도 (EJ)
               </h2>
               <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                3단×10열 칸을 탭해 관경(mm)과 공수(해치)를 지정하세요
+                3단×10열 칸을 탭해 실제 관(mm) 또는 공백 간격(m)을 지정하세요
               </p>
             </div>
           </div>
@@ -171,10 +220,10 @@ export const EjModal: React.FC<EjModalProps> = ({
           </div>
 
           {/* 3x10 Conduit Arrangement Grid (top=3단(상), bottom=1단(하)) */}
-          <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 bg-slate-50/70 dark:bg-slate-950/50 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 pb-1">
+          <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 bg-slate-50/70 dark:bg-slate-950/50 space-y-2">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                관로 배열 (● / * = 공수 해치)
+                관로 배열 (관 밀착 · * = 공수 해치 · G = 공백)
               </span>
               <button
                 type="button"
@@ -192,14 +241,21 @@ export const EjModal: React.FC<EjModalProps> = ({
             <div className="overflow-x-auto pb-1">
               <div className="min-w-[490px] space-y-1.5">
                 {[2, 1, 0].map(r => (
-                  <div key={r} className="grid grid-cols-[54px_repeat(10,minmax(0,1fr))] gap-1 items-center">
+                  <div
+                    key={r}
+                    className="grid grid-cols-[54px_repeat(10,minmax(0,1fr))] gap-1 items-center"
+                  >
                     <span className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {ROW_LABELS[r]}
                     </span>
                     {Array.from({ length: EJ_COLS }, (_, c) => {
                       const cell = grid[r][c];
                       const isEditing = editing?.r === r && editing?.c === c;
-                      const filled = cell.dia > 0;
+                      const isPipe = cell.dia > 0;
+                      const isGap = cell.dia < 0;
+                      const gapLabel = isGap
+                        ? `G${Math.abs(cell.dia).toFixed(2)}`
+                        : '';
                       return (
                         <button
                           key={c}
@@ -208,17 +264,28 @@ export const EjModal: React.FC<EjModalProps> = ({
                           className={`h-9 rounded-lg font-mono text-[10.5px] font-bold border flex flex-col items-center justify-center leading-none transition active:scale-95 ${
                             isEditing
                               ? 'ring-2 ring-amber-500 border-amber-500 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                              : filled
+                              : isPipe
                                 ? cell.hatch
-                                  ? 'bg-slate-800 dark:bg-sky-500 text-white border-slate-900 dark:border-sky-400 shadow-sm'
+                                  ? 'bg-slate-800 dark:bg-amber-500 text-white dark:text-slate-950 border-slate-900 dark:border-amber-400 shadow-sm'
                                   : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-700'
-                                : 'bg-white dark:bg-slate-900 text-slate-400 border-slate-200 dark:border-slate-700/80 hover:border-amber-400'
+                                : isGap
+                                  ? 'bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border-dashed border-violet-400 dark:border-violet-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-400 border-slate-200 dark:border-slate-700/80 hover:border-amber-400'
                           }`}
-                          title={`${ROW_LABELS[r]} ${c + 1}열`}
+                          title={
+                            isGap
+                              ? `${ROW_LABELS[r]} ${c + 1}열 공백 ${Math.abs(cell.dia).toFixed(2)}m`
+                              : `${ROW_LABELS[r]} ${c + 1}열`
+                          }
                         >
-                          <span>{filled ? cell.dia : '.'}</span>
-                          {filled && cell.hatch && (
+                          <span>
+                            {isPipe ? `${cell.dia}${cell.hatch ? '*' : ''}` : isGap ? gapLabel : '.'}
+                          </span>
+                          {isPipe && cell.hatch && (
                             <span className="text-[8px] opacity-90 mt-0.5">●해치</span>
+                          )}
+                          {isGap && (
+                            <span className="text-[8px] opacity-80 mt-0.5 font-sans">공백</span>
                           )}
                         </button>
                       );
@@ -228,52 +295,106 @@ export const EjModal: React.FC<EjModalProps> = ({
               </div>
             </div>
 
-            {/* Inline cell editor */}
+            {/* Inline cell editor (Pipe mm OR Spacer Gap m) */}
             {editing && (
               <div className="mt-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-400 dark:border-amber-500/80 shadow-md space-y-2 animate-in fade-in duration-100">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                    {ROW_LABELS[editing.r]} · {editing.c + 1}열 관경(mm)
+                    {ROW_LABELS[editing.r]} · {editing.c + 1}열 유형 선택
                   </span>
-                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={cellHatch}
-                      onChange={e => setCellHatch(e.target.checked)}
-                      className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
-                    />
-                    공수 (채움/해치)
-                  </label>
-                </div>
 
-                <div className="flex flex-wrap gap-1">
-                  {EJ_QUICK_DIAS.map(d => (
+                  {/* Pipe vs Gap selector */}
+                  <div className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                     <button
-                      key={d}
                       type="button"
-                      onClick={() => {
-                        setCellDiaInput(String(d));
-                        applyCell(d, cellHatch);
-                      }}
-                      className={`px-2 py-1 rounded-md text-[10.5px] font-mono font-bold border transition ${
-                        Number(cellDiaInput) === d
-                          ? 'bg-sky-600 text-white border-sky-600'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                      onClick={() => setCellMode('pipe')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                        cellMode === 'pipe'
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      {d}
+                      관(원) mm
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCellMode('gap');
+                        setCellHatch(false);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                        cellMode === 'gap'
+                          ? 'bg-violet-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      공백(간격) m
+                    </button>
+                  </div>
+
+                  {cellMode === 'pipe' && (
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={cellHatch}
+                        onChange={e => setCellHatch(e.target.checked)}
+                        className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
+                      />
+                      공수 (채움/해치)
+                    </label>
+                  )}
                 </div>
+
+                {cellMode === 'pipe' ? (
+                  <div className="flex flex-wrap gap-1">
+                    {EJ_QUICK_DIAS.map(d => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => {
+                          setCellValInput(String(d));
+                          applyCell(d, cellHatch, 'pipe');
+                        }}
+                        className={`px-2 py-1 rounded-md text-[10.5px] font-mono font-bold border transition ${
+                          Number(cellValInput) === d
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                        }`}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1">
+                    {QUICK_GAPS.map(g => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => {
+                          setCellValInput(String(g));
+                          applyCell(g, false, 'gap');
+                        }}
+                        className={`px-2 py-1 rounded-md text-[10.5px] font-mono font-bold border transition ${
+                          Number(cellValInput) === g
+                            ? 'bg-violet-600 text-white border-violet-600'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-violet-400'
+                        }`}
+                      >
+                        {g}m
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
-                    min="1"
-                    step="1"
+                    min="0.01"
+                    step={cellMode === 'pipe' ? '1' : '0.05'}
                     autoFocus
-                    value={cellDiaInput}
-                    onChange={e => setCellDiaInput(e.target.value)}
+                    value={cellValInput}
+                    onChange={e => setCellValInput(e.target.value)}
                     onKeyDown={e => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -283,7 +404,9 @@ export const EjModal: React.FC<EjModalProps> = ({
                         setEditing(null);
                       }
                     }}
-                    placeholder="직접 입력 (mm)"
+                    placeholder={
+                      cellMode === 'pipe' ? '관경 직접 입력 (mm)' : '공백 간격 입력 (m, 예: 0.5)'
+                    }
                     className="flex-1 min-w-[100px] px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                   />
                   <button
@@ -314,7 +437,7 @@ export const EjModal: React.FC<EjModalProps> = ({
             )}
 
             {/* Live summary */}
-            <div className="pt-1.5 px-2 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
+            <div className="pt-1.5 px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
               {layout.totW > 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-slate-800 dark:text-slate-100">
                   <span className="font-bold text-sky-700 dark:text-sky-400">
@@ -327,29 +450,124 @@ export const EjModal: React.FC<EjModalProps> = ({
                 </div>
               ) : (
                 <span className="text-slate-400 font-sans">
-                  각 칸을 클릭하여 관경(mm)과 공수(해치)를 입력하세요.
+                  각 칸을 클릭하여 관경(mm) 또는 공백(m)을 입력하세요.
                 </span>
               )}
             </div>
+
+            {/* Real-time Section Preview (matching EJ_KR `sec_preview`) */}
+            <div className="rounded-lg bg-slate-950 border border-slate-800 p-2 space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+                <span className="font-semibold text-slate-300">단면 실시간 미리보기</span>
+                {sectionPreview ? (
+                  <span className="font-mono text-amber-400">
+                    단면 외곽 {sectionPreview.drawW.toFixed(2)} × {sectionPreview.drawH.toFixed(2)}m · {sectionPreview.circles.length}공
+                  </span>
+                ) : (
+                  <span>배열 입력 시 미리보기 표시</span>
+                )}
+              </div>
+              <svg
+                viewBox={`0 0 ${svgPreview.vbW} ${svgPreview.vbH}`}
+                className="w-full h-24 block rounded bg-black/90"
+              >
+                {sectionPreview ? (
+                  <>
+                    {/* Outer section rectangle */}
+                    <rect
+                      x={svgPreview.ox}
+                      y={svgPreview.oy - sectionPreview.drawH * svgPreview.scale}
+                      width={sectionPreview.drawW * svgPreview.scale}
+                      height={sectionPreview.drawH * svgPreview.scale}
+                      fill="none"
+                      stroke="#e2e8f0"
+                      strokeWidth="1.4"
+                    />
+                    {/* Circles + Hatch fill */}
+                    {sectionPreview.circles.map((cir, idx) => {
+                      const cx = svgPreview.ox + cir.center.x * svgPreview.scale;
+                      const cy = svgPreview.oy - cir.center.y * svgPreview.scale;
+                      const r = Math.max(1.5, cir.radius * svgPreview.scale);
+                      return (
+                        <g key={idx}>
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={r}
+                            fill={cir.hatch ? 'rgba(250, 204, 21, 0.38)' : 'none'}
+                            stroke={cir.hatch ? '#facc15' : '#e2e8f0'}
+                            strokeWidth="1.3"
+                          />
+                          {cir.hatch && (
+                            <>
+                              <line
+                                x1={cx - r * 0.58}
+                                y1={cy - r * 0.58}
+                                x2={cx + r * 0.58}
+                                y2={cy + r * 0.58}
+                                stroke="#facc15"
+                                strokeWidth="1.2"
+                              />
+                              <line
+                                x1={cx - r * 0.58}
+                                y1={cy + r * 0.58}
+                                x2={cx + r * 0.58}
+                                y2={cy - r * 0.58}
+                                stroke="#facc15"
+                                strokeWidth="1.2"
+                              />
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </>
+                ) : (
+                  <text
+                    x={svgPreview.vbW / 2}
+                    y={svgPreview.vbH / 2 + 3}
+                    textAnchor="middle"
+                    fill="#64748b"
+                    fontSize="11"
+                  >
+                    칸을 눌러 관경 또는 공백을 추가하세요
+                  </text>
+                )}
+              </svg>
+            </div>
           </div>
 
-          {/* Text height row */}
+          {/* Text height & Text style row */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <div className="flex items-center gap-2">
-              <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                글자 높이 (m)
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0.05"
-                value={txtHt}
-                onChange={e => setTxtHt(e.target.value)}
-                className="w-20 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
-              />
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  글자 높이 (m)
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.05"
+                  value={txtHt}
+                  onChange={e => setTxtHt(e.target.value)}
+                  className="w-18 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  텍스트 스타일
+                </label>
+                <input
+                  type="text"
+                  value={txtSt}
+                  onChange={e => setTxtSt(e.target.value)}
+                  placeholder="ghs"
+                  className="w-20 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                />
+              </div>
             </div>
             <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
-              레이어 <strong className="font-mono text-sky-600 dark:text-sky-400">SC992</strong> 자동 생성 · DXF 폰트는 내보내기에서 지정
+              레이어 <strong className="font-mono text-sky-600 dark:text-sky-400">SC992</strong> 자동 생성
             </span>
           </div>
 
