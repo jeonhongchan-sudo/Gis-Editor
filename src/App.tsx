@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, RotateCw, TextCursorInput, Zap, ArrowLeft } from 'lucide-react';
+import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, RotateCw, TextCursorInput, Zap, Droplets, ArrowLeft } from 'lucide-react';
 import { distance2D } from './utils/geometry';
 import { CADGeometryMutation, OffsetTargetHit, computeSelectionCenter, createCirclePolyline, createEllipseByDimensions, createLeaderPolyline, createRectangleByDimensions, joinLinearEntities, moveEntitiesByDelta, rotateEntitiesAroundBase } from './utils/cadOperations';
 import { forceRefreshAppFromServer } from './utils/pwaRefresh';
@@ -32,13 +32,14 @@ import {
   mergeLayerCadDefaults,
   resolveLayerTextDefaults
 } from './utils/layerDefaults';
-import { CADCanvas, EjCanvasWorkflowState } from './components/CADCanvas';
+import { CADCanvas, EjCanvasWorkflowState, HspCanvasWorkflowState } from './components/CADCanvas';
 import { Toolbar } from './components/Toolbar';
 import { CoordinateBar } from './components/CoordinateBar';
 import { LayerPanel } from './components/LayerPanel';
 import { CadCommandBar, CadCommandLogEntry } from './components/CadCommandBar';
 import { OdbExportModal } from './components/OdbExportModal';
 import { EjModal } from './components/EjModal';
+import { HspModal } from './components/HspModal';
 import {
   EJ_LAYER_NAME,
   EjLayoutResult,
@@ -51,6 +52,15 @@ import {
   loadEjSettings,
   saveEjSettings
 } from './utils/ejOperations';
+import {
+  HSP_LAYER_NAME,
+  HspSettings,
+  buildHspEntities,
+  computeHspLeaderAndText,
+  computeHspTargetLength,
+  loadHspSettings,
+  saveHspSettings
+} from './utils/hspOperations';
 import { CAD_COMMANDS, LispCommandKind, parseCadCommand } from './utils/cadCommands';
 import {
   LinearLengthSummary,
@@ -365,6 +375,9 @@ export default function App() {
   const [ejSettings, setEjSettings] = useState<EjSettings>(() => loadEjSettings());
   const [ejWorkflow, setEjWorkflow] = useState<EjCanvasWorkflowState | null>(null);
   const commitEjEntitiesRef = useRef<((wf: EjCanvasWorkflowState, secPlan: EjSectionPlan | null) => Promise<void>) | null>(null);
+  const [hspModalOpen, setHspModalOpen] = useState(false);
+  const [hspSettings, setHspSettings] = useState<HspSettings>(() => loadHspSettings());
+  const [hspWorkflow, setHspWorkflow] = useState<HspCanvasWorkflowState | null>(null);
 
   // History for Undo / Redo
   const MAX_HISTORY = 15;
@@ -499,6 +512,13 @@ export default function App() {
         }
         return;
       }
+      if (hspModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setHspModalOpen(false);
+        }
+        return;
+      }
       if (e.key === 'F3') {
         e.preventDefault();
         setSnapEnabled(prev => {
@@ -526,6 +546,10 @@ export default function App() {
         if (ejWorkflow) {
           setEjWorkflow(null);
           appendCadCmdLog('EJ 취소', 'info');
+        }
+        if (hspWorkflow) {
+          setHspWorkflow(null);
+          appendCadCmdLog('HSP 취소', 'info');
         }
         if (pendingLispCmd !== null) {
           setPendingLispCmd(null);
@@ -601,7 +625,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec, viewMode, showCadToast, appendCadCmdLog, pendingLispCmd, rotateAngleInput, rotateInPlace, ejWorkflow, ejModalOpen]);
+  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec, viewMode, showCadToast, appendCadCmdLog, pendingLispCmd, rotateAngleInput, rotateInPlace, ejWorkflow, ejModalOpen, hspWorkflow, hspModalOpen]);
 
   const saveEntityToDb = async (type: 'points'|'lines'|'polylines'|'polygons'|'texts', data: any) => {
     try {
@@ -767,6 +791,9 @@ export default function App() {
     if (ejWorkflow && nextTool !== 'select') {
       setEjWorkflow(null);
     }
+    if (hspWorkflow && nextTool !== 'select') {
+      setHspWorkflow(null);
+    }
     if (pendingLispCmd !== null && nextTool !== 'select') {
       setPendingLispCmd(null);
       setMultiSelectMode(prevMultiSelectRef.current);
@@ -776,7 +803,7 @@ export default function App() {
       setSelectedEntityIds(prev => prev.filter(id => validLineIds.has(id)));
     }
     setTool(nextTool);
-  }, [lines, polylines, pendingLispCmd, ejWorkflow]);
+  }, [lines, polylines, pendingLispCmd, ejWorkflow, hspWorkflow]);
 
   const handleCreateRectangleByDimension = async () => {
     const w = parseFloat(rectWidthInput);
@@ -1614,6 +1641,8 @@ export default function App() {
       setMultiSelectMode(prevMultiSelectRef.current);
     }
     setEjWorkflow(null);
+    setHspWorkflow(null);
+    setHspModalOpen(false);
     setEjModalOpen(true);
   }, [pendingLispCmd]);
 
@@ -1870,6 +1899,216 @@ export default function App() {
     }
   }, [ejWorkflow]);
 
+  const preselectedHspLinear = useMemo(() => findPreselectedEjLinear(), [findPreselectedEjLinear]);
+  const preselectedHspLength = useMemo(
+    () => (preselectedHspLinear ? computeHspTargetLength(preselectedHspLinear) : undefined),
+    [preselectedHspLinear]
+  );
+
+  const handleOpenHsp = useCallback(() => {
+    setLlpResult(null);
+    if (pendingLispCmd !== null) {
+      setPendingLispCmd(null);
+      setMultiSelectMode(prevMultiSelectRef.current);
+    }
+    setEjWorkflow(null);
+    setEjModalOpen(false);
+    setHspWorkflow(null);
+    setHspModalOpen(true);
+  }, [pendingLispCmd]);
+
+  const handleHspModalConfirm = useCallback((settings: HspSettings) => {
+    saveHspSettings(settings);
+    setHspSettings(settings);
+    setHspModalOpen(false);
+    setActivePoints([]);
+    setOffsetTarget(null);
+    setPendingLeader(null);
+    setPendingTextPlacement(null);
+    setTool('select');
+
+    const pre = findPreselectedEjLinear();
+    if (pre) {
+      const targetLength = computeHspTargetLength(pre);
+      setHspWorkflow({
+        step: 'leaderStart',
+        settings,
+        targetId: pre.id,
+        targetLength,
+        pt1: null,
+        pt2: null
+      });
+      const msg = `HSP: 대상 배관(${targetLength.toFixed(1)}m) 선택됨 — 인출 시작점(pt1)을 클릭하세요.`;
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+    } else {
+      setHspWorkflow({
+        step: 'selectPipe',
+        settings,
+        targetId: null,
+        targetLength: 0,
+        pt1: null,
+        pt2: null
+      });
+      const msg = 'HSP: 제원을 입력할 배관(선 또는 폴리라인)을 클릭하세요.';
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+    }
+  }, [findPreselectedEjLinear, appendCadCmdLog, showCadToast]);
+
+  const commitHspEntities = useCallback(async (
+    wf: HspCanvasWorkflowState,
+    dirPt: Point2D
+  ) => {
+    if (!wf.targetId || !wf.pt1 || !wf.pt2) {
+      setHspWorkflow(null);
+      return;
+    }
+    const targetLine = lines.find(l => l.id === wf.targetId);
+    const targetPl = targetLine ? undefined : polylines.find(pl => pl.id === wf.targetId);
+    const targetEntity = targetLine || targetPl;
+    if (!targetEntity) {
+      showCadToast('대상 배관을 찾을 수 없어 HSP 작도를 취소했습니다.');
+      setHspWorkflow(null);
+      return;
+    }
+
+    const leaderPlan = computeHspLeaderAndText(
+      wf.settings,
+      wf.targetLength,
+      wf.pt1,
+      wf.pt2,
+      dirPt
+    );
+
+    const built = buildHspEntities({
+      layers,
+      settings: wf.settings,
+      leaderPlan,
+      targetEntity,
+      targetLength: wf.targetLength
+    });
+
+    const updatedTargetLine = targetLine ? { ...targetLine, attributes: built.targetAttrs } : null;
+    const updatedTargetPl = targetPl ? { ...targetPl, attributes: built.targetAttrs } : null;
+
+    if (built.newLayer) {
+      setLayers(prev => [...prev, built.newLayer!]);
+    }
+    if (updatedTargetLine) {
+      setLines(prev => prev.map(l => (l.id === updatedTargetLine.id ? updatedTargetLine : l)));
+    }
+    setPolylines(prev => [
+      ...prev.map(pl => (updatedTargetPl && pl.id === updatedTargetPl.id ? updatedTargetPl : pl)),
+      built.leaderPolyline
+    ]);
+    setTexts(prev => [...prev, built.mainText]);
+    setSelectedEntityIds([targetEntity.id]);
+    setHspWorkflow(null);
+
+    try {
+      let pid = currentProjectId;
+      if (pid === null) {
+        pid = await db.projects.add({ name: '새 프로젝트', createdAt: Date.now(), updatedAt: Date.now() });
+        const allLayers = built.newLayer ? [...layers, built.newLayer] : (layers.length > 0 ? layers : DEFAULT_LAYERS);
+        await db.layers.bulkPut(allLayers.map(l => ({ ...l, projectId: pid! })));
+        setCurrentProjectId(pid);
+      } else if (built.newLayer) {
+        await db.layers.put({ ...built.newLayer, projectId: pid });
+      }
+      const plsPut = [
+        ...(updatedTargetPl ? [updatedTargetPl] : []),
+        built.leaderPolyline
+      ];
+      await Promise.all([
+        updatedTargetLine ? db.lines.put({ ...updatedTargetLine, projectId: pid! }) : Promise.resolve(),
+        db.polylines.bulkPut(plsPut.map(pl => ({ ...pl, projectId: pid! }))),
+        db.texts.put({ ...built.mainText, projectId: pid! })
+      ]);
+    } catch (err) {
+      console.error('HSP DB save failed:', err);
+    }
+
+    pushHistory('HSP 하수배관 제원·라벨 작도');
+    const doneMsg = `HSP 완료: ${built.mainText.text} [${HSP_LAYER_NAME}]`;
+    appendCadCmdLog(doneMsg, 'ok');
+    showCadToast(doneMsg);
+  }, [layers, lines, polylines, currentProjectId, pushHistory, appendCadCmdLog, showCadToast]);
+
+  const handleHspCanvasClick = useCallback((world: Point2D, hitEntityId: string | null) => {
+    if (!hspWorkflow) return;
+    if (hspWorkflow.step === 'selectPipe') {
+      if (!hitEntityId) {
+        showCadToast('배관(선 또는 폴리라인) 위를 클릭하세요.');
+        return;
+      }
+      const ent = lines.find(l => l.id === hitEntityId) || polylines.find(pl => pl.id === hitEntityId);
+      if (!ent) {
+        showCadToast('배관(선 또는 폴리라인) 위를 클릭하세요.');
+        return;
+      }
+      const targetLength = computeHspTargetLength(ent);
+      setSelectedEntityIds([ent.id]);
+      setHspWorkflow({
+        ...hspWorkflow,
+        step: 'leaderStart',
+        targetId: ent.id,
+        targetLength
+      });
+      const msg = `HSP: 배관 선택(${targetLength.toFixed(1)}m) — 인출 시작점(pt1)을 클릭하세요.`;
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+      return;
+    }
+
+    if (hspWorkflow.step === 'leaderStart') {
+      setHspWorkflow({
+        ...hspWorkflow,
+        step: 'leaderElbow',
+        pt1: world
+      });
+      appendCadCmdLog('HSP: 인출 꺾임점(pt2)을 클릭하세요.', 'info');
+      return;
+    }
+
+    if (hspWorkflow.step === 'leaderElbow') {
+      if (!hspWorkflow.pt1) return;
+      if (distance2D(hspWorkflow.pt1, world) < 1e-4) {
+        showCadToast('인출 시작점과 다른 위치(꺾임점)를 클릭하세요.');
+        return;
+      }
+      setHspWorkflow({
+        ...hspWorkflow,
+        step: 'textDir',
+        pt2: world
+      });
+      appendCadCmdLog('HSP: 텍스트 각도 방향(0/90/180/270°)을 클릭하세요.', 'info');
+      return;
+    }
+
+    if (hspWorkflow.step === 'textDir') {
+      void commitHspEntities(hspWorkflow, world);
+    }
+  }, [hspWorkflow, lines, polylines, commitHspEntities, appendCadCmdLog, showCadToast]);
+
+  const handleHspStepBack = useCallback(() => {
+    if (!hspWorkflow) return;
+    switch (hspWorkflow.step) {
+      case 'leaderStart':
+        setHspWorkflow({ ...hspWorkflow, step: 'selectPipe', targetId: null, targetLength: 0, pt1: null });
+        break;
+      case 'leaderElbow':
+        setHspWorkflow({ ...hspWorkflow, step: 'leaderStart', pt1: null });
+        break;
+      case 'textDir':
+        setHspWorkflow({ ...hspWorkflow, step: 'leaderElbow', pt2: null });
+        break;
+      default:
+        setHspWorkflow(null);
+        break;
+    }
+  }, [hspWorkflow]);
+
   const cadPromptHint = useMemo(() => {
     if (ejWorkflow) {
       switch (ejWorkflow.step) {
@@ -1879,6 +2118,14 @@ export default function App() {
         case 'textDir': return 'EJ 4/6: 글자 방향(상·하·좌·우) 클릭';
         case 'sectionBase': return 'EJ 5/6: 단면도 기준점 클릭 (생략: Enter)';
         case 'sectionDir': return 'EJ 6/6: 단면도 방향 클릭 (0°: Enter)';
+      }
+    }
+    if (hspWorkflow) {
+      switch (hspWorkflow.step) {
+        case 'selectPipe': return 'HSP 1/4: 제원을 입력할 배관(선/폴리라인) 선택';
+        case 'leaderStart': return 'HSP 2/4: 인출 시작점(pt1) 클릭';
+        case 'leaderElbow': return 'HSP 3/4: 인출 꺾임점(pt2) 클릭';
+        case 'textDir': return 'HSP 4/4: 글자 방향(0/90/180/270°) 클릭 → 완료';
       }
     }
     if (pendingLispCmd === 'en') {
@@ -1920,8 +2167,8 @@ export default function App() {
     if (tool === 'text') {
       return '문자 위치 클릭 또는 X,Y 좌표 입력';
     }
-    return '명령어 입력 (L, PL, REC, C, M, RO, O, TR, EX, T, ZE, EN, EF, AN, ODB, LLP, EJ)';
-  }, [ejWorkflow, pendingLispCmd, selectedEntityIds.length, tool, activePoints.length, offsetTarget, extendMode]);
+    return '명령어 입력 (L, PL, REC, C, M, RO, O, TR, EX, T, ZE, EN, EF, AN, ODB, LLP, EJ, HSP)';
+  }, [ejWorkflow, hspWorkflow, pendingLispCmd, selectedEntityIds.length, tool, activePoints.length, offsetTarget, extendMode]);
 
   const handleCancelFromCommand = useCallback(() => {
     setActivePoints([]);
@@ -1937,19 +2184,25 @@ export default function App() {
     if (ejModalOpen) {
       setEjModalOpen(false);
     }
+    if (hspWorkflow) {
+      setHspWorkflow(null);
+    }
+    if (hspModalOpen) {
+      setHspModalOpen(false);
+    }
     if (pendingLispCmd !== null) {
       setPendingLispCmd(null);
       setMultiSelectMode(prevMultiSelectRef.current);
     }
     setLlpResult(null);
     appendCadCmdLog('취소됨', 'info');
-  }, [appendCadCmdLog, pendingLispCmd, ejWorkflow, ejModalOpen]);
+  }, [appendCadCmdLog, pendingLispCmd, ejWorkflow, ejModalOpen, hspWorkflow, hspModalOpen]);
 
   const handleRunCadCommand = useCallback(async (rawInput: string) => {
     const trimmed = rawInput.trim();
     setCadCmdInput('');
 
-    // Empty Enter / Space: finish pending EJ/LISP, active tool action, or repeat last command
+    // Empty Enter / Space: finish pending EJ/HSP/LISP, active tool action, or repeat last command
     if (!trimmed) {
       if (ejWorkflow) {
         if (ejWorkflow.step === 'sectionBase') {
@@ -1961,6 +2214,9 @@ export default function App() {
           await commitEjEntities(ejWorkflow, secPlan);
           return;
         }
+        return;
+      }
+      if (hspWorkflow) {
         return;
       }
       if (pendingLispCmd !== null) {
@@ -2050,6 +2306,11 @@ export default function App() {
       case 'ej': {
         handleOpenEj();
         appendCadCmdLog('EJ (전기관로 제원·단면 작도) 실행', 'ok');
+        break;
+      }
+      case 'hsp': {
+        handleOpenHsp();
+        appendCadCmdLog('HSP (하수배관 제원·라벨링) 실행', 'ok');
         break;
       }
       case 'zoomExtents': {
@@ -2290,6 +2551,8 @@ export default function App() {
     ejWorkflow,
     commitEjEntities,
     handleOpenEj,
+    hspWorkflow,
+    handleOpenHsp,
     handleFinishDrawing,
     handleExecuteJoin,
     handleExecuteNumericMove,
@@ -2384,6 +2647,8 @@ export default function App() {
           }}
           ejWorkflow={ejWorkflow}
           onEjCanvasClick={handleEjCanvasClick}
+          hspWorkflow={hspWorkflow}
+          onHspCanvasClick={handleHspCanvasClick}
         />
 
         {/* CAD Toast Feedback */}
@@ -2437,6 +2702,49 @@ export default function App() {
                 onClick={() => {
                   setEjWorkflow(null);
                   appendCadCmdLog('EJ 취소', 'info');
+                }}
+                className="px-2 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-medium whitespace-nowrap transition"
+              >
+                취소
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Interactive HSP Sewer Pipe Workflow Banner */}
+        {hspWorkflow && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-slate-900/95 text-white border border-cyan-400/90 px-3 py-1.5 rounded-xl shadow-2xl max-w-[96vw]">
+            <span className="inline-flex items-center gap-1 font-mono font-bold text-[11px] px-1.5 py-0.5 rounded bg-cyan-500 text-slate-950 shrink-0">
+              <Droplets className="w-3 h-3" />
+              HSP
+            </span>
+            <span className="text-[11px] font-semibold text-cyan-200 whitespace-nowrap font-mono">
+              {hspWorkflow.settings.gandan2 && hspWorkflow.settings.gandan2 !== '0'
+                ? `${hspWorkflow.settings.gandan1}*${hspWorkflow.settings.gandan2}`
+                : `Ø${hspWorkflow.settings.gandan1}`}
+            </span>
+            <span className="text-[11px] text-slate-200 whitespace-nowrap">
+              {hspWorkflow.step === 'selectPipe' && '· 1/4 배관 선택'}
+              {hspWorkflow.step === 'leaderStart' && '· 2/4 인출 시작점(pt1)'}
+              {hspWorkflow.step === 'leaderElbow' && '· 3/4 인출 꺾임점(pt2)'}
+              {hspWorkflow.step === 'textDir' && '· 4/4 글자 방향(0/90/180/270°)'}
+            </span>
+            <div className="flex items-center gap-1">
+              {hspWorkflow.step !== 'selectPipe' && (
+                <button
+                  type="button"
+                  onClick={handleHspStepBack}
+                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-100 text-[11px] font-medium whitespace-nowrap transition"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  뒤로
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setHspWorkflow(null);
+                  appendCadCmdLog('HSP 취소', 'info');
                 }}
                 className="px-2 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-medium whitespace-nowrap transition"
               >
@@ -3566,6 +3874,7 @@ export default function App() {
           fontPanelOpen={fontPanelOpen}
           setFontPanelOpen={setFontPanelOpen}
           onOpenEj={handleOpenEj}
+          onOpenHsp={handleOpenHsp}
         />
 
         <div className="absolute left-4 bottom-18">
@@ -3641,6 +3950,16 @@ export default function App() {
           hasPreselectedLinear={hasPreselectedEjLinear}
           onConfirm={handleEjModalConfirm}
           onClose={() => setEjModalOpen(false)}
+        />
+      )}
+
+      {hspModalOpen && (
+        <HspModal
+          initialSettings={hspSettings}
+          hasPreselectedLinear={hasPreselectedEjLinear}
+          preselectedLength={preselectedHspLength}
+          onConfirm={handleHspModalConfirm}
+          onClose={() => setHspModalOpen(false)}
         />
       )}
 

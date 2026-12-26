@@ -85,6 +85,12 @@ import {
   computeEjSectionPlan,
   findNearestCorner
 } from '../utils/ejOperations';
+import {
+  HspLeaderTextPlan,
+  HspSettings,
+  computeHspLeaderAndText,
+  getHspColorOption
+} from '../utils/hspOperations';
 
 export type EjWorkflowStep =
   | 'selectPipe'
@@ -104,6 +110,21 @@ export interface EjCanvasWorkflowState {
   pt2: Point2D | null;
   leaderPlan: EjLeaderTextPlan | null;
   secPt: Point2D | null;
+}
+
+export type HspWorkflowStep =
+  | 'selectPipe'
+  | 'leaderStart'
+  | 'leaderElbow'
+  | 'textDir';
+
+export interface HspCanvasWorkflowState {
+  step: HspWorkflowStep;
+  settings: HspSettings;
+  targetId: string | null;
+  targetLength: number;
+  pt1: Point2D | null;
+  pt2: Point2D | null;
 }
 
 const CANVAS_SANS_FONT = getFontFamilyCss('default');
@@ -181,6 +202,8 @@ interface CADCanvasProps {
   viewMode?: ViewMode;
   ejWorkflow?: EjCanvasWorkflowState | null;
   onEjCanvasClick?: (world: Point2D, hitEntityId: string | null) => void;
+  hspWorkflow?: HspCanvasWorkflowState | null;
+  onHspCanvasClick?: (world: Point2D, hitEntityId: string | null) => void;
 }
 
 export const CADCanvas: React.FC<CADCanvasProps> = ({
@@ -229,7 +252,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   dxfMeta,
   viewMode = 'gis',
   ejWorkflow = null,
-  onEjCanvasClick
+  onEjCanvasClick,
+  hspWorkflow = null,
+  onHspCanvasClick
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1122,7 +1147,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     const screenY = e.clientY - rect.top;
 
     // Update selection box if drag-selecting
-    const isDragSelecting = !ejWorkflow && (tool === 'select' || (tool === 'pan' && e.shiftKey) || selectionBox !== null);
+    const isDragSelecting = !ejWorkflow && !hspWorkflow && (tool === 'select' || (tool === 'pan' && e.shiftKey) || selectionBox !== null);
     if (isDragSelecting && pointerDownPosRef.current && pointerDownPosRef.current.button === 0) {
       const dist = Math.hypot(e.clientX - pointerDownPosRef.current.clientX, e.clientY - pointerDownPosRef.current.clientY);
       if (dist > 4) {
@@ -1166,8 +1191,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     if (!canvas) return;
 
     // Pan with Middle Mouse Button, Pan Tool (without Shift), Spacebar, or secondary touch
-    const isShiftBoxSelect = !ejWorkflow && ((tool === 'select') || (tool === 'pan' && e.shiftKey));
-    const shouldPan = (e.button === 1 || (!ejWorkflow && tool === 'pan' && !e.shiftKey) || isSpacePressed || (e.pointerType === 'touch' && e.isPrimary === false));
+    const isShiftBoxSelect = !ejWorkflow && !hspWorkflow && ((tool === 'select') || (tool === 'pan' && e.shiftKey));
+    const shouldPan = (e.button === 1 || (!ejWorkflow && !hspWorkflow && tool === 'pan' && !e.shiftKey) || isSpacePressed || (e.pointerType === 'touch' && e.isPrimary === false));
 
     if (shouldPan) {
       setIsPanning(true);
@@ -1410,6 +1435,24 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         onEjCanvasClick(pickCoord(snapRes.effectiveWorld), hit ? hit.id : null);
       } else {
         onEjCanvasClick(pickCoord(snapRes.effectiveWorld), null);
+      }
+      return;
+    }
+
+    // 0b. HSP SEWER PIPE WORKFLOW OVERRIDE
+    if (hspWorkflow && onHspCanvasClick) {
+      setSelectionBox(null);
+      if (movedDist > 10) {
+        return;
+      }
+      const targetWorld = screenToWorld(screenX, screenY, rect.width, rect.height);
+      const snapRes = evaluateSnap(targetWorld);
+      const pickCoord = (pt: Point2D): Point2D => ({ x: pt.x, y: pt.y });
+      if (hspWorkflow.step === 'selectPipe') {
+        const hit = findClosestLinearTarget(targetWorld, 24 / view.zoom, lines, polylines, layers);
+        onHspCanvasClick(pickCoord(snapRes.effectiveWorld), hit ? hit.id : null);
+      } else {
+        onHspCanvasClick(pickCoord(snapRes.effectiveWorld), null);
       }
       return;
     }
@@ -2222,7 +2265,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     }
 
     // Fast GPU-composited snapshot blit during pan / pinch / wheel zoom
-    if (isMapInteracting && !sizeChanged && !selectionBox && !ejWorkflow) {
+    if (isMapInteracting && !sizeChanged && !selectionBox && !ejWorkflow && !hspWorkflow) {
       const snap = viewportSnapshotRef.current;
       if (
         snap &&
@@ -4485,6 +4528,115 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       ctx.restore();
     }
 
+    // 8.6 HSP Sewer Pipe Live Interactive Preview (cardinal 0/90/180/270° snap)
+    if (hspWorkflow) {
+      ctx.save();
+      const lOpt = getHspColorOption(hspWorkflow.settings.lcolor);
+      const tOpt = getHspColorOption(hspWorkflow.settings.tcolor);
+      const previewLineColor = resolveBackdropColor(lOpt.hex || '#06b6d4', isLightBackdrop);
+      const previewTextColor = resolveBackdropColor(tOpt.hex || '#22d3ee', isLightBackdrop);
+
+      if (hspWorkflow.step === 'selectPipe' && effectivePreviewCursor) {
+        const hoverHit = findClosestLinearTarget(
+          effectivePreviewCursor,
+          24 / view.zoom,
+          lines,
+          polylines,
+          layers
+        );
+        if (hoverHit) {
+          ctx.strokeStyle = '#06b6d4';
+          ctx.lineWidth = 4.5;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          if (hoverHit.kind === 'line') {
+            const ln = lines.find(l => l.id === hoverHit.id);
+            if (ln) {
+              const s1 = getScreen(ln.start);
+              const s2 = getScreen(ln.end);
+              ctx.beginPath();
+              ctx.moveTo(s1.x, s1.y);
+              ctx.lineTo(s2.x, s2.y);
+              ctx.stroke();
+            }
+          } else {
+            const pl = polylines.find(p => p.id === hoverHit.id);
+            if (pl && pl.points.length >= 2) {
+              ctx.beginPath();
+              const sp0 = getScreen(pl.points[0]);
+              ctx.moveTo(sp0.x, sp0.y);
+              for (let i = 1; i < pl.points.length; i++) {
+                const spi = getScreen(pl.points[i]);
+                ctx.lineTo(spi.x, spi.y);
+              }
+              if (pl.isClosed) ctx.closePath();
+              ctx.stroke();
+            }
+          }
+        }
+        const sc = getScreen(effectivePreviewCursor);
+        ctx.strokeStyle = hoverHit ? '#22d3ee' : previewLineColor;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(sc.x - 6, sc.y - 6, 12, 12);
+      }
+
+      if (hspWorkflow.step === 'leaderElbow' && hspWorkflow.pt1) {
+        const sp1 = getScreen(hspWorkflow.pt1);
+        ctx.fillStyle = previewLineColor;
+        ctx.beginPath();
+        ctx.arc(sp1.x, sp1.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        if (effectivePreviewCursor) {
+          const sp2 = getScreen(effectivePreviewCursor);
+          ctx.strokeStyle = previewLineColor;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(sp1.x, sp1.y);
+          ctx.lineTo(sp2.x, sp2.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      if (hspWorkflow.step === 'textDir' && hspWorkflow.pt1 && hspWorkflow.pt2) {
+        const livePlan: HspLeaderTextPlan = computeHspLeaderAndText(
+          hspWorkflow.settings,
+          hspWorkflow.targetLength,
+          hspWorkflow.pt1,
+          hspWorkflow.pt2,
+          effectivePreviewCursor
+        );
+        const sp1 = getScreen(livePlan.pt1);
+        const sp2 = getScreen(livePlan.pt2);
+        const sp3 = getScreen(livePlan.pt3);
+
+        ctx.strokeStyle = previewLineColor;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sp1.x, sp1.y);
+        ctx.lineTo(sp2.x, sp2.y);
+        ctx.lineTo(sp3.x, sp3.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const spTxt = getScreen(livePlan.txtPt);
+        const pxH = Math.max(4, livePlan.tht * view.zoom);
+        ctx.save();
+        ctx.translate(spTxt.x, spTxt.y);
+        if (livePlan.textRotDeg) ctx.rotate((-livePlan.textRotDeg * Math.PI) / 180);
+        ctx.font = `400 ${pxH}px ${activeFontCss}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = previewTextColor;
+        ctx.fillText(livePlan.jewonDisplay, 0, 0);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
     // 9. Marquee Selection Box (AutoCAD Blue Window Style)
     if (selectionBox) {
       const bx = Math.min(selectionBox.startScreen.x, selectionBox.currentScreen.x);
@@ -4570,7 +4722,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     }
 
     // Capture crisp full-scene bitmap snapshot (before transient snap indicator) for smooth pan/zoom
-    if (!selectionBox && !ejWorkflow && width > 0 && height > 0) {
+    if (!selectionBox && !ejWorkflow && !hspWorkflow && width > 0 && height > 0) {
       const prevSnap = viewportSnapshotRef.current;
       const snapshotUpToDate =
         prevSnap !== null &&
@@ -4689,7 +4841,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     dxfMeta,
     pointCadMetaCache,
     textCadMetaCache,
-    ejWorkflow
+    ejWorkflow,
+    hspWorkflow
   ]);
 
   const activeMapSpec = VWORLD_LAYERS.find(l => l.id === mapConfig.layer);
@@ -4699,7 +4852,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       <canvas
         ref={canvasRef}
         className={`w-full h-full block ${
-          isSpacePressed || (!ejWorkflow && tool === 'pan')
+          isSpacePressed || (!ejWorkflow && !hspWorkflow && tool === 'pan')
             ? 'cursor-grab active:cursor-grabbing'
             : 'cursor-crosshair'
         }`}

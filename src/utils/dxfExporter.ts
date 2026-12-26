@@ -578,7 +578,9 @@ export function exportToDxf(options: DxfExportOptions): string {
     layerObj?: CADLayer
   ) => {
     const rawCleanText =
-      attrs?.EJ_ENTITY === 'TEXT' ? String(content ?? '').replace(/Ø/g, '%%c') : content;
+      attrs?.EJ_ENTITY === 'TEXT' || attrs?.HSP_ENTITY === 'TEXT'
+        ? String(content ?? '').replace(/Ø/g, '%%c')
+        : content;
     const cleanText = sanitizeDxfText(rawCleanText);
     if (!cleanText || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const safeH = Number.isFinite(height) && height > 0 ? height : 1;

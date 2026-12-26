@@ -12,6 +12,7 @@ export type CadCommandAction =
   | { type: 'erase'; label: string }
   | { type: 'lisp'; cmd: LispCommandKind; label: string }
   | { type: 'ej'; label: string }
+  | { type: 'hsp'; label: string }
   | { type: 'zoomExtents'; label: string }
   | { type: 'undo'; label: string }
   | { type: 'redo'; label: string }
@@ -421,6 +422,15 @@ export const CAD_COMMANDS: CadCommandDef[] = [
     desc: '3×10 관로 배열 입력, 인출선·제원 문자·단면 해치 자동 작도',
     category: 'draw',
     action: { type: 'ej', label: 'EJ (전기관로 제원·단면 작도)' }
+  },
+  {
+    id: 'lispHsp',
+    primary: 'HSP',
+    aliases: ['HSP', '하수관로', '배관제원', '하수배관'],
+    label: 'HSP (하수배관 제원·라벨링)',
+    desc: '하수배관 제원(HSP_DATA) 입력 및 0/90/180/270° 인출선 라벨 배치',
+    category: 'draw',
+    action: { type: 'hsp', label: 'HSP (하수배관 제원·라벨링)' }
   }
 ];
 
@@ -585,5 +595,6 @@ export const QUICK_CAD_CHIPS: Array<{ label: string; cmd: string; title: string 
   { label: 'AN', cmd: 'AN', title: '모든 레이어 표시 (AN)' },
   { label: 'ODB', cmd: 'ODB', title: '선택 객체 SHP/DXF 내보내기 (ODB)' },
   { label: 'LLP', cmd: 'LLP', title: '선택 선형 총연장 계산 (LLP)' },
-  { label: 'EJ', cmd: 'EJ', title: '전기관로 제원·단면 작도 (EJ)' }
+  { label: 'EJ', cmd: 'EJ', title: '전기관로 제원·단면 작도 (EJ)' },
+  { label: 'HSP', cmd: 'HSP', title: '하수배관 제원 입력·라벨링 (HSP)' }
 ];

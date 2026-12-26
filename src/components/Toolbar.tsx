@@ -32,7 +32,8 @@ import {
   Layers,
   Type,
   TextCursorInput,
-  Zap
+  Zap,
+  Droplets
 } from 'lucide-react';
 import { ToolMode } from '../types/cad';
 import {
@@ -102,6 +103,7 @@ interface ToolbarProps {
   onToggleLayerPanel: () => void;
   onCloseLayerPanel?: () => void;
   onOpenEj?: () => void;
+  onOpenHsp?: () => void;
   labelFont: LabelFontConfig;
   onChangeLabelFont: (next: LabelFontConfig) => void;
   fontPanelOpen: boolean;
@@ -125,6 +127,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onToggleLayerPanel,
   onCloseLayerPanel,
   onOpenEj,
+  onOpenHsp,
   labelFont,
   onChangeLabelFont,
   fontPanelOpen,
@@ -240,6 +243,22 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               setOpenMenu(null);
               setFontPanelOpen(false);
               onOpenEj();
+            }
+          }
+        ]
+      : []),
+    ...(onOpenHsp
+      ? [
+          {
+            id: 'hsp',
+            label: '하수관로',
+            title: '하수배관 제원 입력 및 라벨링 (HSP)',
+            icon: <Droplets className="w-4 h-4 shrink-0" />,
+            variant: 'sky' as AccentVariant,
+            onSelect: () => {
+              setOpenMenu(null);
+              setFontPanelOpen(false);
+              onOpenHsp();
             }
           }
         ]
