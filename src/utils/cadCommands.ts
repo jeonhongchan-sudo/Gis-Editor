@@ -11,6 +11,7 @@ export type CadCommandAction =
   | { type: 'tool'; tool: ToolMode; label: string; numericArg?: number }
   | { type: 'erase'; label: string }
   | { type: 'lisp'; cmd: LispCommandKind; label: string }
+  | { type: 'ej'; label: string }
   | { type: 'zoomExtents'; label: string }
   | { type: 'undo'; label: string }
   | { type: 'redo'; label: string }
@@ -411,6 +412,15 @@ export const CAD_COMMANDS: CadCommandDef[] = [
     desc: '선택한 직선·연속선·폴리곤 전체 길이 합계 표시',
     category: 'view',
     action: { type: 'lisp', cmd: 'llp', label: 'LLP (선택 선형 총연장)' }
+  },
+  {
+    id: 'lispEj',
+    primary: 'EJ',
+    aliases: ['EJ', '전기관로', '관로단면'],
+    label: 'EJ (전기관로 제원·단면 작도)',
+    desc: '3×10 관로 배열 입력, 인출선·제원 문자·단면 해치 자동 작도',
+    category: 'draw',
+    action: { type: 'ej', label: 'EJ (전기관로 제원·단면 작도)' }
   }
 ];
 
@@ -574,5 +584,6 @@ export const QUICK_CAD_CHIPS: Array<{ label: string; cmd: string; title: string 
   { label: 'EF', cmd: 'EF', title: '선택 레이어 숨김 (EF)' },
   { label: 'AN', cmd: 'AN', title: '모든 레이어 표시 (AN)' },
   { label: 'ODB', cmd: 'ODB', title: '선택 객체 SHP/DXF 내보내기 (ODB)' },
-  { label: 'LLP', cmd: 'LLP', title: '선택 선형 총연장 계산 (LLP)' }
+  { label: 'LLP', cmd: 'LLP', title: '선택 선형 총연장 계산 (LLP)' },
+  { label: 'EJ', cmd: 'EJ', title: '전기관로 제원·단면 작도 (EJ)' }
 ];

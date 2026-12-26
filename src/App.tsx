@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, RotateCw, TextCursorInput } from 'lucide-react';
+import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, RotateCw, TextCursorInput, Zap, ArrowLeft } from 'lucide-react';
 import { distance2D } from './utils/geometry';
 import { CADGeometryMutation, OffsetTargetHit, computeSelectionCenter, createCirclePolyline, createEllipseByDimensions, createLeaderPolyline, createRectangleByDimensions, joinLinearEntities, moveEntitiesByDelta, rotateEntitiesAroundBase } from './utils/cadOperations';
 import { forceRefreshAppFromServer } from './utils/pwaRefresh';
@@ -32,12 +32,25 @@ import {
   mergeLayerCadDefaults,
   resolveLayerTextDefaults
 } from './utils/layerDefaults';
-import { CADCanvas } from './components/CADCanvas';
+import { CADCanvas, EjCanvasWorkflowState } from './components/CADCanvas';
 import { Toolbar } from './components/Toolbar';
 import { CoordinateBar } from './components/CoordinateBar';
 import { LayerPanel } from './components/LayerPanel';
 import { CadCommandBar, CadCommandLogEntry } from './components/CadCommandBar';
 import { OdbExportModal } from './components/OdbExportModal';
+import { EjModal } from './components/EjModal';
+import {
+  EJ_LAYER_NAME,
+  EjLayoutResult,
+  EjSectionPlan,
+  EjSettings,
+  buildEjEntities,
+  computeEjLeaderAndText,
+  computeEjSectionPlan,
+  computeEjTargetLength,
+  loadEjSettings,
+  saveEjSettings
+} from './utils/ejOperations';
 import { CAD_COMMANDS, LispCommandKind, parseCadCommand } from './utils/cadCommands';
 import {
   LinearLengthSummary,
@@ -348,6 +361,10 @@ export default function App() {
   const [showExportModal, setShowExportModal] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showManualPointModal, setShowManualPointModal] = useState(false);
+  const [ejModalOpen, setEjModalOpen] = useState(false);
+  const [ejSettings, setEjSettings] = useState<EjSettings>(() => loadEjSettings());
+  const [ejWorkflow, setEjWorkflow] = useState<EjCanvasWorkflowState | null>(null);
+  const commitEjEntitiesRef = useRef<((wf: EjCanvasWorkflowState, secPlan: EjSectionPlan | null) => Promise<void>) | null>(null);
 
   // History for Undo / Redo
   const MAX_HISTORY = 15;
@@ -475,6 +492,13 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const targetTag = (e.target as HTMLElement).tagName;
       if (targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT') return;
+      if (ejModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setEjModalOpen(false);
+        }
+        return;
+      }
       if (e.key === 'F3') {
         e.preventDefault();
         setSnapEnabled(prev => {
@@ -499,6 +523,10 @@ export default function App() {
         setPendingTextPlacement(null);
         setPendingTextValue('');
         setSelectedEntityIds([]);
+        if (ejWorkflow) {
+          setEjWorkflow(null);
+          appendCadCmdLog('EJ 취소', 'info');
+        }
         if (pendingLispCmd !== null) {
           setPendingLispCmd(null);
           setMultiSelectMode(prevMultiSelectRef.current);
@@ -506,6 +534,19 @@ export default function App() {
         }
         setLlpResult(null);
       } else if (e.key === 'Enter') {
+        if (ejWorkflow) {
+          if (ejWorkflow.step === 'sectionBase') {
+            e.preventDefault();
+            void commitEjEntitiesRef.current?.(ejWorkflow, null);
+            return;
+          }
+          if (ejWorkflow.step === 'sectionDir' && ejWorkflow.secPt) {
+            e.preventDefault();
+            const secPlan = computeEjSectionPlan(ejWorkflow.secPt, ejWorkflow.settings.grid, 0);
+            void commitEjEntitiesRef.current?.(ejWorkflow, secPlan);
+            return;
+          }
+        }
         if (pendingLispCmd !== null) {
           e.preventDefault();
           executePendingLispRef.current?.();
@@ -560,7 +601,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec, viewMode, showCadToast, appendCadCmdLog, pendingLispCmd, rotateAngleInput, rotateInPlace]);
+  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec, viewMode, showCadToast, appendCadCmdLog, pendingLispCmd, rotateAngleInput, rotateInPlace, ejWorkflow, ejModalOpen]);
 
   const saveEntityToDb = async (type: 'points'|'lines'|'polylines'|'polygons'|'texts', data: any) => {
     try {
@@ -723,6 +764,9 @@ export default function App() {
     setPendingLeaderText('');
     setPendingTextPlacement(null);
     setPendingTextValue('');
+    if (ejWorkflow && nextTool !== 'select') {
+      setEjWorkflow(null);
+    }
     if (pendingLispCmd !== null && nextTool !== 'select') {
       setPendingLispCmd(null);
       setMultiSelectMode(prevMultiSelectRef.current);
@@ -732,7 +776,7 @@ export default function App() {
       setSelectedEntityIds(prev => prev.filter(id => validLineIds.has(id)));
     }
     setTool(nextTool);
-  }, [lines, polylines, pendingLispCmd]);
+  }, [lines, polylines, pendingLispCmd, ejWorkflow]);
 
   const handleCreateRectangleByDimension = async () => {
     const w = parseFloat(rectWidthInput);
@@ -1555,7 +1599,288 @@ export default function App() {
     showCadToast(labelMap[cmd]);
   }, [layers, persistLayerVisibilities, selectedEntityIds, pendingLispCmd, multiSelectMode, executeLispOnSelection, appendCadCmdLog, showCadToast]);
 
+  const findPreselectedEjLinear = useCallback((): CADLine | CADPolyline | null => {
+    if (selectedEntityIds.length !== 1) return null;
+    const id = selectedEntityIds[0];
+    return lines.find(l => l.id === id) || polylines.find(pl => pl.id === id) || null;
+  }, [selectedEntityIds, lines, polylines]);
+
+  const hasPreselectedEjLinear = useMemo(() => findPreselectedEjLinear() !== null, [findPreselectedEjLinear]);
+
+  const handleOpenEj = useCallback(() => {
+    setLlpResult(null);
+    if (pendingLispCmd !== null) {
+      setPendingLispCmd(null);
+      setMultiSelectMode(prevMultiSelectRef.current);
+    }
+    setEjWorkflow(null);
+    setEjModalOpen(true);
+  }, [pendingLispCmd]);
+
+  const handleEjModalConfirm = useCallback((settings: EjSettings, layout: EjLayoutResult) => {
+    saveEjSettings(settings);
+    setEjSettings(settings);
+    setEjModalOpen(false);
+    setActivePoints([]);
+    setOffsetTarget(null);
+    setPendingLeader(null);
+    setPendingTextPlacement(null);
+    setTool('select');
+
+    const pre = findPreselectedEjLinear();
+    if (pre) {
+      const targetLength = computeEjTargetLength(pre);
+      setEjWorkflow({
+        step: 'leaderStart',
+        settings,
+        layout,
+        targetId: pre.id,
+        targetLength,
+        pt1: null,
+        pt2: null,
+        leaderPlan: null,
+        secPt: null
+      });
+      const msg = `EJ: 대상 관로(${targetLength.toFixed(1)}m) 선택됨 — 인출 시작점(pt1)을 클릭하세요.`;
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+    } else {
+      setEjWorkflow({
+        step: 'selectPipe',
+        settings,
+        layout,
+        targetId: null,
+        targetLength: 0,
+        pt1: null,
+        pt2: null,
+        leaderPlan: null,
+        secPt: null
+      });
+      const msg = 'EJ: 제원을 입력할 관로(선 또는 폴리라인)를 클릭하세요.';
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+    }
+  }, [findPreselectedEjLinear, appendCadCmdLog, showCadToast]);
+
+  const commitEjEntities = useCallback(async (
+    wf: EjCanvasWorkflowState,
+    secPlan: EjSectionPlan | null
+  ) => {
+    if (!wf.targetId || !wf.leaderPlan) {
+      setEjWorkflow(null);
+      return;
+    }
+    const targetLine = lines.find(l => l.id === wf.targetId);
+    const targetPl = targetLine ? undefined : polylines.find(pl => pl.id === wf.targetId);
+    const targetEntity = targetLine || targetPl;
+    if (!targetEntity) {
+      showCadToast('대상 관로를 찾을 수 없어 EJ 작도를 취소했습니다.');
+      setEjWorkflow(null);
+      return;
+    }
+
+    const built = buildEjEntities({
+      layers,
+      settings: wf.settings,
+      layout: wf.layout,
+      leaderPlan: wf.leaderPlan,
+      sectionPlan: secPlan,
+      targetEntity,
+      targetLength: wf.targetLength
+    });
+
+    const updatedTargetLine = targetLine ? { ...targetLine, attributes: built.targetAttrs } : null;
+    const updatedTargetPl = targetPl ? { ...targetPl, attributes: built.targetAttrs } : null;
+    const newLinesToAdd = built.connectLine ? [built.connectLine] : [];
+    const newPolylinesToAdd = [
+      built.leaderPolyline,
+      ...(built.sectionRect ? [built.sectionRect] : []),
+      ...built.sectionCircles
+    ];
+    const newTextsToAdd = [
+      built.mainText,
+      ...(built.subText ? [built.subText] : [])
+    ];
+
+    if (built.newLayer) {
+      setLayers(prev => [...prev, built.newLayer!]);
+    }
+    if (updatedTargetLine || newLinesToAdd.length > 0) {
+      setLines(prev => [
+        ...prev.map(l => (updatedTargetLine && l.id === updatedTargetLine.id ? updatedTargetLine : l)),
+        ...newLinesToAdd
+      ]);
+    }
+    setPolylines(prev => [
+      ...prev.map(pl => (updatedTargetPl && pl.id === updatedTargetPl.id ? updatedTargetPl : pl)),
+      ...newPolylinesToAdd
+    ]);
+    setTexts(prev => [...prev, ...newTextsToAdd]);
+    setSelectedEntityIds([targetEntity.id]);
+    setEjWorkflow(null);
+
+    try {
+      let pid = currentProjectId;
+      if (pid === null) {
+        pid = await db.projects.add({ name: '새 프로젝트', createdAt: Date.now(), updatedAt: Date.now() });
+        const allLayers = built.newLayer ? [...layers, built.newLayer] : (layers.length > 0 ? layers : DEFAULT_LAYERS);
+        await db.layers.bulkPut(allLayers.map(l => ({ ...l, projectId: pid! })));
+        setCurrentProjectId(pid);
+      } else if (built.newLayer) {
+        await db.layers.put({ ...built.newLayer, projectId: pid });
+      }
+      const linesPut = [
+        ...(updatedTargetLine ? [updatedTargetLine] : []),
+        ...newLinesToAdd
+      ];
+      const plsPut = [
+        ...(updatedTargetPl ? [updatedTargetPl] : []),
+        ...newPolylinesToAdd
+      ];
+      await Promise.all([
+        linesPut.length > 0 ? db.lines.bulkPut(linesPut.map(l => ({ ...l, projectId: pid! }))) : Promise.resolve(),
+        plsPut.length > 0 ? db.polylines.bulkPut(plsPut.map(pl => ({ ...pl, projectId: pid! }))) : Promise.resolve(),
+        newTextsToAdd.length > 0 ? db.texts.bulkPut(newTextsToAdd.map(t => ({ ...t, projectId: pid! }))) : Promise.resolve()
+      ]);
+    } catch (err) {
+      console.error('EJ DB save failed:', err);
+    }
+
+    pushHistory('EJ 전기관로 제원·단면 작도');
+    const secMsg = secPlan ? ` · 단면(${secPlan.circles.length}공)` : ' · 단면 건너뜀';
+    const doneMsg = `EJ 완료: ${built.mainText.text}${secMsg} [${EJ_LAYER_NAME}]`;
+    appendCadCmdLog(doneMsg, 'ok');
+    showCadToast(doneMsg);
+  }, [layers, lines, polylines, currentProjectId, pushHistory, appendCadCmdLog, showCadToast]);
+
+  commitEjEntitiesRef.current = commitEjEntities;
+
+  const handleEjCanvasClick = useCallback((world: Point2D, hitEntityId: string | null) => {
+    if (!ejWorkflow) return;
+    if (ejWorkflow.step === 'selectPipe') {
+      if (!hitEntityId) {
+        showCadToast('관로(선 또는 폴리라인) 위를 클릭하세요.');
+        return;
+      }
+      const ent = lines.find(l => l.id === hitEntityId) || polylines.find(pl => pl.id === hitEntityId);
+      if (!ent) {
+        showCadToast('관로(선 또는 폴리라인) 위를 클릭하세요.');
+        return;
+      }
+      const targetLength = computeEjTargetLength(ent);
+      setSelectedEntityIds([ent.id]);
+      setEjWorkflow({
+        ...ejWorkflow,
+        step: 'leaderStart',
+        targetId: ent.id,
+        targetLength
+      });
+      const msg = `EJ: 관로 선택(${targetLength.toFixed(1)}m) — 인출 시작점(pt1)을 클릭하세요.`;
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+      return;
+    }
+
+    if (ejWorkflow.step === 'leaderStart') {
+      setEjWorkflow({
+        ...ejWorkflow,
+        step: 'leaderElbow',
+        pt1: world
+      });
+      appendCadCmdLog('EJ: 인출 꺾임점(pt2)을 클릭하세요.', 'info');
+      return;
+    }
+
+    if (ejWorkflow.step === 'leaderElbow') {
+      if (!ejWorkflow.pt1) return;
+      if (distance2D(ejWorkflow.pt1, world) < 1e-4) {
+        showCadToast('인출 시작점과 다른 위치(꺾임점)를 클릭하세요.');
+        return;
+      }
+      setEjWorkflow({
+        ...ejWorkflow,
+        step: 'textDir',
+        pt2: world
+      });
+      appendCadCmdLog('EJ: 글자 방향(상·하·좌·우)을 클릭하세요.', 'info');
+      return;
+    }
+
+    if (ejWorkflow.step === 'textDir') {
+      if (!ejWorkflow.pt1 || !ejWorkflow.pt2) return;
+      const leaderPlan = computeEjLeaderAndText(
+        ejWorkflow.settings,
+        ejWorkflow.layout,
+        ejWorkflow.targetLength,
+        ejWorkflow.pt1,
+        ejWorkflow.pt2,
+        world
+      );
+      setEjWorkflow({
+        ...ejWorkflow,
+        step: 'sectionBase',
+        leaderPlan
+      });
+      appendCadCmdLog('EJ: 단면도 좌하단 기준점 클릭 (생략: 단면 건너뛰기 / Enter)', 'info');
+      return;
+    }
+
+    if (ejWorkflow.step === 'sectionBase') {
+      setEjWorkflow({
+        ...ejWorkflow,
+        step: 'sectionDir',
+        secPt: world
+      });
+      appendCadCmdLog('EJ: 단면도 회전 방향 클릭 (수평 0°: Enter)', 'info');
+      return;
+    }
+
+    if (ejWorkflow.step === 'sectionDir') {
+      if (!ejWorkflow.secPt) return;
+      const secAngRad =
+        Math.hypot(world.x - ejWorkflow.secPt.x, world.y - ejWorkflow.secPt.y) > 1e-6
+          ? Math.atan2(world.y - ejWorkflow.secPt.y, world.x - ejWorkflow.secPt.x)
+          : 0;
+      const secPlan = computeEjSectionPlan(ejWorkflow.secPt, ejWorkflow.settings.grid, secAngRad);
+      void commitEjEntities(ejWorkflow, secPlan);
+    }
+  }, [ejWorkflow, lines, polylines, commitEjEntities, appendCadCmdLog, showCadToast]);
+
+  const handleEjStepBack = useCallback(() => {
+    if (!ejWorkflow) return;
+    switch (ejWorkflow.step) {
+      case 'leaderStart':
+        setEjWorkflow({ ...ejWorkflow, step: 'selectPipe', targetId: null, targetLength: 0, pt1: null });
+        break;
+      case 'leaderElbow':
+        setEjWorkflow({ ...ejWorkflow, step: 'leaderStart', pt1: null });
+        break;
+      case 'textDir':
+        setEjWorkflow({ ...ejWorkflow, step: 'leaderElbow', pt2: null, leaderPlan: null });
+        break;
+      case 'sectionBase':
+        setEjWorkflow({ ...ejWorkflow, step: 'textDir', leaderPlan: null, secPt: null });
+        break;
+      case 'sectionDir':
+        setEjWorkflow({ ...ejWorkflow, step: 'sectionBase', secPt: null });
+        break;
+      default:
+        setEjWorkflow(null);
+        break;
+    }
+  }, [ejWorkflow]);
+
   const cadPromptHint = useMemo(() => {
+    if (ejWorkflow) {
+      switch (ejWorkflow.step) {
+        case 'selectPipe': return 'EJ 1/6: 제원을 입력할 관로(선/폴리라인) 선택';
+        case 'leaderStart': return 'EJ 2/6: 인출 시작점(pt1) 클릭';
+        case 'leaderElbow': return 'EJ 3/6: 인출 꺾임점(pt2) 클릭';
+        case 'textDir': return 'EJ 4/6: 글자 방향(상·하·좌·우) 클릭';
+        case 'sectionBase': return 'EJ 5/6: 단면도 기준점 클릭 (생략: Enter)';
+        case 'sectionDir': return 'EJ 6/6: 단면도 방향 클릭 (0°: Enter)';
+      }
+    }
     if (pendingLispCmd === 'en') {
       return `EN: 남길 레이어 객체 선택(${selectedEntityIds.length}개) 후 Enter`;
     }
@@ -1595,8 +1920,8 @@ export default function App() {
     if (tool === 'text') {
       return '문자 위치 클릭 또는 X,Y 좌표 입력';
     }
-    return '명령어 입력 (L, PL, REC, C, M, RO, O, TR, EX, T, ZE, EN, EF, AN, ODB, LLP)';
-  }, [pendingLispCmd, selectedEntityIds.length, tool, activePoints.length, offsetTarget, extendMode]);
+    return '명령어 입력 (L, PL, REC, C, M, RO, O, TR, EX, T, ZE, EN, EF, AN, ODB, LLP, EJ)';
+  }, [ejWorkflow, pendingLispCmd, selectedEntityIds.length, tool, activePoints.length, offsetTarget, extendMode]);
 
   const handleCancelFromCommand = useCallback(() => {
     setActivePoints([]);
@@ -1606,20 +1931,38 @@ export default function App() {
     setPendingTextPlacement(null);
     setPendingTextValue('');
     setSelectedEntityIds([]);
+    if (ejWorkflow) {
+      setEjWorkflow(null);
+    }
+    if (ejModalOpen) {
+      setEjModalOpen(false);
+    }
     if (pendingLispCmd !== null) {
       setPendingLispCmd(null);
       setMultiSelectMode(prevMultiSelectRef.current);
     }
     setLlpResult(null);
     appendCadCmdLog('취소됨', 'info');
-  }, [appendCadCmdLog, pendingLispCmd]);
+  }, [appendCadCmdLog, pendingLispCmd, ejWorkflow, ejModalOpen]);
 
   const handleRunCadCommand = useCallback(async (rawInput: string) => {
     const trimmed = rawInput.trim();
     setCadCmdInput('');
 
-    // Empty Enter / Space: finish pending LISP, active tool action, or repeat last command
+    // Empty Enter / Space: finish pending EJ/LISP, active tool action, or repeat last command
     if (!trimmed) {
+      if (ejWorkflow) {
+        if (ejWorkflow.step === 'sectionBase') {
+          await commitEjEntities(ejWorkflow, null);
+          return;
+        }
+        if (ejWorkflow.step === 'sectionDir' && ejWorkflow.secPt) {
+          const secPlan = computeEjSectionPlan(ejWorkflow.secPt, ejWorkflow.settings.grid, 0);
+          await commitEjEntities(ejWorkflow, secPlan);
+          return;
+        }
+        return;
+      }
       if (pendingLispCmd !== null) {
         await finishPendingLisp();
         return;
@@ -1702,6 +2045,11 @@ export default function App() {
       }
       case 'lisp': {
         await startOrExecuteLisp(action.cmd);
+        break;
+      }
+      case 'ej': {
+        handleOpenEj();
+        appendCadCmdLog('EJ (전기관로 제원·단면 작도) 실행', 'ok');
         break;
       }
       case 'zoomExtents': {
@@ -1939,6 +2287,9 @@ export default function App() {
     handleUndo,
     handleRedo,
     handleCancelFromCommand,
+    ejWorkflow,
+    commitEjEntities,
+    handleOpenEj,
     handleFinishDrawing,
     handleExecuteJoin,
     handleExecuteNumericMove,
@@ -2031,12 +2382,67 @@ export default function App() {
             setShowLayerPanel(false);
             setFontPanelOpen(true);
           }}
+          ejWorkflow={ejWorkflow}
+          onEjCanvasClick={handleEjCanvasClick}
         />
 
         {/* CAD Toast Feedback */}
         {cadToast && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-lg bg-slate-900/95 text-white border border-sky-400/70 shadow-xl text-[11px] font-semibold animate-in fade-in slide-in-from-top-2 duration-150 pointer-events-none max-w-[92vw] text-center">
             {cadToast}
+          </div>
+        )}
+
+        {/* Interactive EJ Conduit Workflow Banner */}
+        {ejWorkflow && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-slate-900/95 text-white border border-cyan-400/90 px-3 py-1.5 rounded-xl shadow-2xl max-w-[96vw]">
+            <span className="inline-flex items-center gap-1 font-mono font-bold text-[11px] px-1.5 py-0.5 rounded bg-cyan-500 text-slate-950 shrink-0">
+              <Zap className="w-3 h-3" />
+              EJ
+            </span>
+            <span className="text-[11px] font-semibold text-cyan-200 whitespace-nowrap">
+              {ejWorkflow.layout.mainPipe}
+              {ejWorkflow.layout.corrStr ? ` (${ejWorkflow.layout.corrStr})` : ''}
+            </span>
+            <span className="text-[11px] text-slate-200 whitespace-nowrap">
+              {ejWorkflow.step === 'selectPipe' && '· 1/6 관로 선택'}
+              {ejWorkflow.step === 'leaderStart' && '· 2/6 인출 시작점(pt1)'}
+              {ejWorkflow.step === 'leaderElbow' && '· 3/6 인출 꺾임점(pt2)'}
+              {ejWorkflow.step === 'textDir' && '· 4/6 글자 방향(상·하·좌·우)'}
+              {ejWorkflow.step === 'sectionBase' && '· 5/6 단면도 기준점'}
+              {ejWorkflow.step === 'sectionDir' && '· 6/6 단면도 방향'}
+            </span>
+            <div className="flex items-center gap-1">
+              {ejWorkflow.step !== 'selectPipe' && (
+                <button
+                  type="button"
+                  onClick={handleEjStepBack}
+                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-100 text-[11px] font-medium whitespace-nowrap transition"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  뒤로
+                </button>
+              )}
+              {(ejWorkflow.step === 'sectionBase' || ejWorkflow.step === 'sectionDir') && (
+                <button
+                  type="button"
+                  onClick={() => void commitEjEntities(ejWorkflow, null)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold whitespace-nowrap transition"
+                >
+                  단면 건너뛰기
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEjWorkflow(null);
+                  appendCadCmdLog('EJ 취소', 'info');
+                }}
+                className="px-2 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-medium whitespace-nowrap transition"
+              >
+                취소
+              </button>
+            </div>
           </div>
         )}
 
@@ -3159,6 +3565,7 @@ export default function App() {
           onChangeLabelFont={setLabelFont}
           fontPanelOpen={fontPanelOpen}
           setFontPanelOpen={setFontPanelOpen}
+          onOpenEj={handleOpenEj}
         />
 
         <div className="absolute left-4 bottom-18">
@@ -3224,6 +3631,15 @@ export default function App() {
             showCadToast(msg);
           }}
           onClose={() => setOdbBundle(null)}
+        />
+      )}
+
+      {ejModalOpen && (
+        <EjModal
+          initialSettings={ejSettings}
+          hasPreselectedLinear={hasPreselectedEjLinear}
+          onConfirm={handleEjModalConfirm}
+          onClose={() => setEjModalOpen(false)}
         />
       )}
 

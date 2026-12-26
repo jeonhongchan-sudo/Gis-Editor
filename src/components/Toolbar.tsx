@@ -31,7 +31,8 @@ import {
   Wrench,
   Layers,
   Type,
-  TextCursorInput
+  TextCursorInput,
+  Zap
 } from 'lucide-react';
 import { ToolMode } from '../types/cad';
 import {
@@ -100,6 +101,7 @@ interface ToolbarProps {
   showLayerPanel: boolean;
   onToggleLayerPanel: () => void;
   onCloseLayerPanel?: () => void;
+  onOpenEj?: () => void;
   labelFont: LabelFontConfig;
   onChangeLabelFont: (next: LabelFontConfig) => void;
   fontPanelOpen: boolean;
@@ -122,6 +124,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   showLayerPanel,
   onToggleLayerPanel,
   onCloseLayerPanel,
+  onOpenEj,
   labelFont,
   onChangeLabelFont,
   fontPanelOpen,
@@ -224,7 +227,23 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       variant: 'sky',
       isTool: 'text',
       onSelect: () => selectSubTool('text')
-    }
+    },
+    ...(onOpenEj
+      ? [
+          {
+            id: 'ej',
+            label: '전기관로',
+            title: '전기관로 제원 입력 및 단면 작도 (EJ)',
+            icon: <Zap className="w-4 h-4 shrink-0" />,
+            variant: 'amber' as AccentVariant,
+            onSelect: () => {
+              setOpenMenu(null);
+              setFontPanelOpen(false);
+              onOpenEj();
+            }
+          }
+        ]
+      : [])
   ];
 
   const editTools: SubToolDef[] = [

@@ -76,6 +76,34 @@ import {
   hitTestCadTextWorld,
   resolveCadTextLayout
 } from '../utils/cadTextLayout';
+import {
+  EjLayoutResult,
+  EjLeaderTextPlan,
+  EjSettings,
+  computeEjLeaderAndText,
+  computeEjSectionPlan,
+  findNearestCorner
+} from '../utils/ejOperations';
+
+export type EjWorkflowStep =
+  | 'selectPipe'
+  | 'leaderStart'
+  | 'leaderElbow'
+  | 'textDir'
+  | 'sectionBase'
+  | 'sectionDir';
+
+export interface EjCanvasWorkflowState {
+  step: EjWorkflowStep;
+  settings: EjSettings;
+  layout: EjLayoutResult;
+  targetId: string | null;
+  targetLength: number;
+  pt1: Point2D | null;
+  pt2: Point2D | null;
+  leaderPlan: EjLeaderTextPlan | null;
+  secPt: Point2D | null;
+}
 
 const CANVAS_SANS_FONT = getFontFamilyCss('default');
 const CANVAS_MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
@@ -150,6 +178,8 @@ interface CADCanvasProps {
   onOpenFontPanel?: () => void;
   dxfMeta?: DxfDrawingMeta;
   viewMode?: ViewMode;
+  ejWorkflow?: EjCanvasWorkflowState | null;
+  onEjCanvasClick?: (world: Point2D, hitEntityId: string | null) => void;
 }
 
 export const CADCanvas: React.FC<CADCanvasProps> = ({
@@ -196,7 +226,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   labelFont = DEFAULT_LABEL_FONT,
   onOpenFontPanel,
   dxfMeta,
-  viewMode = 'gis'
+  viewMode = 'gis',
+  ejWorkflow = null,
+  onEjCanvasClick
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1096,7 +1128,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     const screenY = e.clientY - rect.top;
 
     // Update selection box if drag-selecting
-    const isDragSelecting = (tool === 'select' || (tool === 'pan' && e.shiftKey) || selectionBox !== null);
+    const isDragSelecting = !ejWorkflow && (tool === 'select' || (tool === 'pan' && e.shiftKey) || selectionBox !== null);
     if (isDragSelecting && pointerDownPosRef.current && pointerDownPosRef.current.button === 0) {
       const dist = Math.hypot(e.clientX - pointerDownPosRef.current.clientX, e.clientY - pointerDownPosRef.current.clientY);
       if (dist > 4) {
@@ -1140,8 +1172,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     if (!canvas) return;
 
     // Pan with Middle Mouse Button, Pan Tool (without Shift), Spacebar, or secondary touch
-    const isShiftBoxSelect = (tool === 'select') || (tool === 'pan' && e.shiftKey);
-    const shouldPan = (e.button === 1 || (tool === 'pan' && !e.shiftKey) || isSpacePressed || (e.pointerType === 'touch' && e.isPrimary === false));
+    const isShiftBoxSelect = !ejWorkflow && ((tool === 'select') || (tool === 'pan' && e.shiftKey));
+    const shouldPan = (e.button === 1 || (!ejWorkflow && tool === 'pan' && !e.shiftKey) || isSpacePressed || (e.pointerType === 'touch' && e.isPrimary === false));
 
     if (shouldPan) {
       setIsPanning(true);
@@ -1369,6 +1401,24 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     const screenX = e.clientX - rect.left;
     const screenY = e.clientY - rect.top;
     const movedDist = Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY);
+
+    // 0. EJ ELECTRIC CONDUIT WORKFLOW OVERRIDE (must run before select/pan so clicking always picks or places)
+    if (ejWorkflow && onEjCanvasClick) {
+      setSelectionBox(null);
+      if (movedDist > 10) {
+        return;
+      }
+      const targetWorld = screenToWorld(screenX, screenY, rect.width, rect.height);
+      const snapRes = evaluateSnap(targetWorld);
+      const pickCoord = (pt: Point2D): Point2D => ({ x: pt.x, y: pt.y });
+      if (ejWorkflow.step === 'selectPipe') {
+        const hit = findClosestLinearTarget(targetWorld, 24 / view.zoom, lines, polylines, layers);
+        onEjCanvasClick(pickCoord(snapRes.effectiveWorld), hit ? hit.id : null);
+      } else {
+        onEjCanvasClick(pickCoord(snapRes.effectiveWorld), null);
+      }
+      return;
+    }
 
     // 1. SELECT TOOL or Marquee Box Selection
     if (tool === 'select' || (selectionBox && movedDist > 6)) {
@@ -2178,7 +2228,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     }
 
     // Fast GPU-composited snapshot blit during pan / pinch / wheel zoom
-    if (isMapInteracting && !sizeChanged && !selectionBox) {
+    if (isMapInteracting && !sizeChanged && !selectionBox && !ejWorkflow) {
       const snap = viewportSnapshotRef.current;
       if (
         snap &&
@@ -2382,6 +2432,11 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.lineTo(pt.x, pt.y);
       }
       if (pl.isClosed) ctx.closePath();
+
+      if (pl.isClosed && String(pl.attributes?.CAD_HATCH || '').toUpperCase() === 'SOLID') {
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
 
       ctx.strokeStyle = color;
       ctx.lineWidth = isSelected ? 4 : (layer?.lineWidth || 2);
@@ -4224,6 +4279,216 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       }
     }
 
+    // 8.5 EJ Electric Conduit Live Interactive Preview
+    if (ejWorkflow) {
+      ctx.save();
+      const previewColor = '#f59e0b';
+      const solidFill = isLightBackdrop ? '#0f172a' : '#38bdf8';
+
+      // Highlight hovered conduit during selectPipe (plus AutoCAD-style pickbox)
+      if (ejWorkflow.step === 'selectPipe' && effectivePreviewCursor) {
+        const hoverHit = findClosestLinearTarget(
+          effectivePreviewCursor,
+          24 / view.zoom,
+          lines,
+          polylines,
+          layers
+        );
+        if (hoverHit) {
+          ctx.strokeStyle = '#06b6d4';
+          ctx.lineWidth = 4.5;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          if (hoverHit.kind === 'line') {
+            const ln = lines.find(l => l.id === hoverHit.id);
+            if (ln) {
+              const s1 = getScreen(ln.start);
+              const s2 = getScreen(ln.end);
+              ctx.beginPath();
+              ctx.moveTo(s1.x, s1.y);
+              ctx.lineTo(s2.x, s2.y);
+              ctx.stroke();
+            }
+          } else {
+            const pl = polylines.find(p => p.id === hoverHit.id);
+            if (pl && pl.points.length >= 2) {
+              ctx.beginPath();
+              const sp0 = getScreen(pl.points[0]);
+              ctx.moveTo(sp0.x, sp0.y);
+              for (let i = 1; i < pl.points.length; i++) {
+                const spi = getScreen(pl.points[i]);
+                ctx.lineTo(spi.x, spi.y);
+              }
+              if (pl.isClosed) ctx.closePath();
+              ctx.stroke();
+            }
+          }
+        }
+        const sc = getScreen(effectivePreviewCursor);
+        ctx.strokeStyle = hoverHit ? '#22d3ee' : '#f59e0b';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(sc.x - 6, sc.y - 6, 12, 12);
+      }
+
+      // Draw finalized or live leader + text
+      const liveLeader: EjLeaderTextPlan | null =
+        ejWorkflow.leaderPlan ||
+        (ejWorkflow.step === 'textDir' && ejWorkflow.pt1 && ejWorkflow.pt2
+          ? computeEjLeaderAndText(
+              ejWorkflow.settings,
+              ejWorkflow.layout,
+              ejWorkflow.targetLength,
+              ejWorkflow.pt1,
+              ejWorkflow.pt2,
+              effectivePreviewCursor
+            )
+          : null);
+
+      if (ejWorkflow.step === 'leaderElbow' && ejWorkflow.pt1) {
+        const sp1 = getScreen(ejWorkflow.pt1);
+        ctx.fillStyle = previewColor;
+        ctx.beginPath();
+        ctx.arc(sp1.x, sp1.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        if (effectivePreviewCursor) {
+          const sp2 = getScreen(effectivePreviewCursor);
+          ctx.strokeStyle = previewColor;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(sp1.x, sp1.y);
+          ctx.lineTo(sp2.x, sp2.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      if (liveLeader) {
+        const sp1 = getScreen(liveLeader.pt1);
+        const sp2 = getScreen(liveLeader.pt2);
+        const sp3 = getScreen(liveLeader.pt3);
+
+        ctx.strokeStyle = previewColor;
+        ctx.lineWidth = 2;
+        ctx.setLineDash(ejWorkflow.leaderPlan ? [] : [5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sp1.x, sp1.y);
+        ctx.lineTo(sp2.x, sp2.y);
+        ctx.lineTo(sp3.x, sp3.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const drawEjPreviewText = (pos: Point2D, str: string) => {
+          const sp = getScreen(pos);
+          const pxH = Math.max(4, liveLeader.tht * view.zoom);
+          ctx.save();
+          ctx.translate(sp.x, sp.y);
+          if (liveLeader.textRotDeg) ctx.rotate((-liveLeader.textRotDeg * Math.PI) / 180);
+          ctx.font = `400 ${pxH}px ${activeFontCss}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(str, 0, 0);
+          ctx.restore();
+        };
+
+        drawEjPreviewText(liveLeader.txtPt, liveLeader.mainDisplay);
+        if (liveLeader.subPipe && liveLeader.subTxtPt) {
+          drawEjPreviewText(liveLeader.subTxtPt, liveLeader.subPipe);
+        }
+      }
+
+      if (ejWorkflow.step === 'sectionBase' && effectivePreviewCursor) {
+        const previewSec = computeEjSectionPlan(effectivePreviewCursor, ejWorkflow.settings.grid, 0);
+        if (previewSec) {
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.75)';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          const c0 = getScreen(previewSec.corners[0]);
+          ctx.moveTo(c0.x, c0.y);
+          for (let i = 1; i < 4; i++) {
+            const ci = getScreen(previewSec.corners[i]);
+            ctx.lineTo(ci.x, ci.y);
+          }
+          ctx.closePath();
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          for (const cir of previewSec.circles) {
+            const sc = getScreen(cir.center);
+            const rPx = Math.max(1.5, cir.radius * view.zoom);
+            ctx.beginPath();
+            ctx.arc(sc.x, sc.y, rPx, 0, Math.PI * 2);
+            if (cir.hatch) {
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
+              ctx.fill();
+            }
+            ctx.stroke();
+          }
+        }
+      }
+
+      if (ejWorkflow.step === 'sectionDir' && ejWorkflow.secPt) {
+        const secAngRad =
+          effectivePreviewCursor &&
+          Math.hypot(effectivePreviewCursor.x - ejWorkflow.secPt.x, effectivePreviewCursor.y - ejWorkflow.secPt.y) > 1e-6
+            ? Math.atan2(
+                effectivePreviewCursor.y - ejWorkflow.secPt.y,
+                effectivePreviewCursor.x - ejWorkflow.secPt.x
+              )
+            : 0;
+        const secPlan = computeEjSectionPlan(ejWorkflow.secPt, ejWorkflow.settings.grid, secAngRad);
+        if (secPlan) {
+          ctx.strokeStyle = previewColor;
+          ctx.lineWidth = 1.9;
+          ctx.beginPath();
+          const c0 = getScreen(secPlan.corners[0]);
+          ctx.moveTo(c0.x, c0.y);
+          for (let i = 1; i < 4; i++) {
+            const ci = getScreen(secPlan.corners[i]);
+            ctx.lineTo(ci.x, ci.y);
+          }
+          ctx.closePath();
+          ctx.stroke();
+
+          for (const cir of secPlan.circles) {
+            const sc = getScreen(cir.center);
+            const rPx = Math.max(1.5, cir.radius * view.zoom);
+            ctx.beginPath();
+            ctx.arc(sc.x, sc.y, rPx, 0, Math.PI * 2);
+            if (cir.hatch) {
+              ctx.fillStyle = solidFill;
+              ctx.fill();
+            }
+            ctx.stroke();
+          }
+
+          if (ejWorkflow.pt1) {
+            const near = findNearestCorner(ejWorkflow.pt1, secPlan.corners);
+            const sp1 = getScreen(ejWorkflow.pt1);
+            const spN = getScreen(near);
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(sp1.x, sp1.y);
+            ctx.lineTo(spN.x, spN.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          const sBase = getScreen(ejWorkflow.secPt);
+          ctx.fillStyle = previewColor;
+          ctx.beginPath();
+          ctx.arc(sBase.x, sBase.y, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+    }
+
     // 9. Marquee Selection Box (AutoCAD Blue Window Style)
     if (selectionBox) {
       const bx = Math.min(selectionBox.startScreen.x, selectionBox.currentScreen.x);
@@ -4309,7 +4574,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     }
 
     // Capture crisp full-scene bitmap snapshot (before transient snap indicator) for smooth pan/zoom
-    if (!selectionBox && width > 0 && height > 0) {
+    if (!selectionBox && !ejWorkflow && width > 0 && height > 0) {
       const prevSnap = viewportSnapshotRef.current;
       const snapshotUpToDate =
         prevSnap !== null &&
@@ -4427,7 +4692,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     viewMode,
     dxfMeta,
     pointCadMetaCache,
-    textCadMetaCache
+    textCadMetaCache,
+    ejWorkflow
   ]);
 
   const activeMapSpec = VWORLD_LAYERS.find(l => l.id === mapConfig.layer);
@@ -4437,7 +4703,9 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       <canvas
         ref={canvasRef}
         className={`w-full h-full block ${
-          tool === 'pan' || isSpacePressed ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+          isSpacePressed || (!ejWorkflow && tool === 'pan')
+            ? 'cursor-grab active:cursor-grabbing'
+            : 'cursor-crosshair'
         }`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

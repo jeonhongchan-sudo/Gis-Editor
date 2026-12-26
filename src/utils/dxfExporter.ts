@@ -577,7 +577,9 @@ export function exportToDxf(options: DxfExportOptions): string {
     attrs?: Record<string, string | number>,
     layerObj?: CADLayer
   ) => {
-    const cleanText = sanitizeDxfText(content);
+    const rawCleanText =
+      attrs?.EJ_ENTITY === 'TEXT' ? String(content ?? '').replace(/Ø/g, '%%c') : content;
+    const cleanText = sanitizeDxfText(rawCleanText);
     if (!cleanText || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const safeH = Number.isFinite(height) && height > 0 ? height : 1;
     const safeRot = normalizeDeg(rotationDeg);
@@ -652,6 +654,37 @@ export function exportToDxf(options: DxfExportOptions): string {
       push(20, fmtNum(nativeCircle.cy));
       push(30, '0.0');
       push(40, fmtNum(nativeCircle.r));
+
+      if (String(attrs?.CAD_HATCH || '').toUpperCase() === 'SOLID') {
+        push(0, 'HATCH');
+        push(8, layerName);
+        emitColor(overrideColor, attrs?.DXF_ACI);
+        push(10, '0.0');
+        push(20, '0.0');
+        push(30, '0.0');
+        push(210, '0.0');
+        push(220, '0.0');
+        push(230, '1.0');
+        push(2, 'SOLID');
+        push(70, 1);
+        push(71, 0);
+        push(91, 1);
+        push(92, 1);
+        push(93, 1);
+        push(72, 2);
+        push(10, fmtNum(nativeCircle.cx));
+        push(20, fmtNum(nativeCircle.cy));
+        push(40, fmtNum(nativeCircle.r));
+        push(50, '0.0');
+        push(51, '360.0');
+        push(73, 1);
+        push(97, 0);
+        push(75, 0);
+        push(76, 1);
+        push(98, 1);
+        push(10, fmtNum(nativeCircle.cx));
+        push(20, fmtNum(nativeCircle.cy));
+      }
       return;
     }
 
