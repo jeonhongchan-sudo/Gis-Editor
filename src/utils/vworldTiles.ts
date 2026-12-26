@@ -346,7 +346,12 @@ export function drawVWorldOverlay(params: {
   const maxZoom = layerSpec.maxZoom;
 
   const cosLat = Math.max(0.15, Math.cos((centerLL.lat * Math.PI) / 180));
-  const rawZ = Math.round(Math.log2((EARTH_CIRCUMFERENCE / TILE_SIZE) * view.zoom * cosLat));
+  const rawZ =
+    config.sourceCrs === 'EPSG:4326'
+      ? Math.round(Math.log2((360 / TILE_SIZE) * view.zoom))
+      : config.sourceCrs === 'EPSG:3857'
+        ? Math.round(Math.log2((EARTH_CIRCUMFERENCE / TILE_SIZE) * view.zoom))
+        : Math.round(Math.log2((EARTH_CIRCUMFERENCE / TILE_SIZE) * view.zoom * cosLat));
   let z = Math.max(minZoom, Math.min(maxZoom, rawZ));
 
   // Project 4 viewport corners to EPSG:3857 Mercator

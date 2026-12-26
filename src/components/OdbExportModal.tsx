@@ -9,11 +9,13 @@ import { CADLayer, DxfDrawingMeta } from '../types/cad';
 import { SelectedEntityBundle } from '../utils/lispOperations';
 import { downloadBlob, downloadTextFile, exportToShapefileZip } from '../utils/shpExporter';
 import { exportToDxf } from '../utils/dxfExporter';
+import { COORDINATE_SYSTEMS, reprojectCadDataset, shouldReprojectCrs } from '../utils/projections';
 
 interface OdbExportModalProps {
   bundle: SelectedEntityBundle;
   layers: CADLayer[];
   dxfMeta?: DxfDrawingMeta;
+  defaultSourceCrs?: string;
   onExported: (message: string) => void;
   onClose: () => void;
 }
@@ -22,11 +24,20 @@ export const OdbExportModal: React.FC<OdbExportModalProps> = ({
   bundle,
   layers,
   dxfMeta,
+  defaultSourceCrs,
   onExported,
   onClose
 }) => {
   const todayStr = new Date().toISOString().slice(0, 10);
   const [fileName, setFileName] = useState(`선택내보내기_${todayStr}`);
+  const [sourceCrs, setSourceCrs] = useState<string>(() => {
+    const c = defaultSourceCrs || 'EPSG:5186';
+    return COORDINATE_SYSTEMS[c] ? c : 'EPSG:5186';
+  });
+  const [targetCrs, setTargetCrs] = useState<string>(() => {
+    const c = defaultSourceCrs || 'EPSG:5186';
+    return COORDINATE_SYSTEMS[c] ? c : 'EPSG:5186';
+  });
   const [busyFormat, setBusyFormat] = useState<'shp' | 'dxf' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -56,12 +67,19 @@ export const OdbExportModal: React.FC<OdbExportModalProps> = ({
         polygons: bundle.polygons,
         texts: bundle.texts,
         layers: exportLayers,
-        encoding: 'euc-kr'
+        encoding: 'euc-kr',
+        sourceCrs,
+        targetCrs
       });
       const cleanName = (fileName.trim() || `선택내보내기_${todayStr}`).replace(/\.(zip|shp)$/i, '');
       const fullName = `${cleanName}.zip`;
       await downloadBlob(blob, fullName);
-      onExported(`ODB → SHP ZIP 저장 완료 (${fullName}, ${bundle.totalCount}개 객체)`);
+      const crsTag = shouldReprojectCrs(sourceCrs, targetCrs)
+        ? `, ${sourceCrs}→${targetCrs}`
+        : targetCrs !== 'LOCAL'
+          ? `, ${targetCrs}`
+          : '';
+      onExported(`ODB → SHP ZIP 저장 완료 (${fullName}, ${bundle.totalCount}개 객체${crsTag})`);
       onClose();
     } catch (err: any) {
       setErrorMsg('SHP ZIP 생성 실패: ' + (err?.message || String(err)));
@@ -75,19 +93,31 @@ export const OdbExportModal: React.FC<OdbExportModalProps> = ({
     setBusyFormat('dxf');
     setErrorMsg(null);
     try {
+      const reprojected = reprojectCadDataset(
+        {
+          points: bundle.points,
+          lines: bundle.lines,
+          polylines: bundle.polylines,
+          polygons: bundle.polygons,
+          texts: bundle.texts
+        },
+        sourceCrs,
+        targetCrs
+      );
       const dxfContent = exportToDxf({
-        points: bundle.points,
-        lines: bundle.lines,
-        polylines: bundle.polylines,
-        polygons: bundle.polygons,
-        texts: bundle.texts,
+        points: reprojected.points,
+        lines: reprojected.lines,
+        polylines: reprojected.polylines,
+        polygons: reprojected.polygons,
+        texts: reprojected.texts,
         layers: exportLayers,
         dxfMeta
       });
       const cleanName = (fileName.trim() || `선택내보내기_${todayStr}`).replace(/\.dxf$/i, '');
       const fullName = `${cleanName}.dxf`;
       await downloadTextFile(dxfContent, fullName, 'euc-kr', 'application/dxf');
-      onExported(`ODB → DXF 저장 완료 (${fullName}, ${bundle.totalCount}개 객체)`);
+      const crsTag = reprojected.reprojected ? `, ${sourceCrs}→${targetCrs}` : '';
+      onExported(`ODB → DXF 저장 완료 (${fullName}, ${bundle.totalCount}개 객체${crsTag})`);
       onClose();
     } catch (err: any) {
       setErrorMsg('DXF 생성 실패: ' + (err?.message || String(err)));
@@ -159,6 +189,33 @@ export const OdbExportModal: React.FC<OdbExportModalProps> = ({
               placeholder="선택내보내기"
               className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white outline-none focus:border-sky-500"
             />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-[11px]">
+            <label className="space-y-1">
+              <span className="block font-semibold text-slate-600 dark:text-slate-300">원본 좌표계</span>
+              <select
+                value={sourceCrs}
+                onChange={e => setSourceCrs(e.target.value)}
+                className="w-full px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold outline-none focus:border-sky-500"
+              >
+                {Object.values(COORDINATE_SYSTEMS).map(cs => (
+                  <option key={cs.code} value={cs.code}>{cs.code} · {cs.name.split('(')[0].trim()}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="block font-semibold text-indigo-700 dark:text-indigo-300">내보내기 좌표계</span>
+              <select
+                value={targetCrs}
+                onChange={e => setTargetCrs(e.target.value)}
+                className="w-full px-2 py-1.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200 font-bold outline-none focus:border-indigo-500"
+              >
+                {Object.values(COORDINATE_SYSTEMS).map(cs => (
+                  <option key={cs.code} value={cs.code}>{cs.code} · {cs.name.split('(')[0].trim()}</option>
+                ))}
+              </select>
+            </label>
           </div>
 
           {errorMsg && (

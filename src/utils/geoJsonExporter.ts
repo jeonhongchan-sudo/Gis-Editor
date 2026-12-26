@@ -404,8 +404,8 @@ export function exportToGeoJson(options: GeoJsonExportOptions): any {
         color: normalizeHexColor(l.color, '#38bdf8')
       })),
       ...(dxfMeta ? { dxfMeta } : {}),
-      crs: 'RAW_TM',
-      sourceCrs
+      crs: targetCrs && targetCrs !== 'LOCAL' ? targetCrs : 'RAW_TM',
+      sourceCrs: targetCrs && targetCrs !== 'LOCAL' ? targetCrs : sourceCrs
     },
     features
   };

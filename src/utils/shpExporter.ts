@@ -5,6 +5,7 @@
 
 import JSZip from 'jszip';
 import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, Point2D } from '../types/cad';
+import { COORDINATE_SYSTEMS, reprojectCadDataset } from './projections';
 
 interface ShpFeaturePoint {
   x: number;
@@ -314,6 +315,8 @@ export interface SHPExportBundleOptions {
   texts?: CADText[];
   layers: CADLayer[];
   encoding?: 'utf-8' | 'euc-kr';
+  sourceCrs?: string;
+  targetCrs?: string;
 }
 
 const DXF_COMPACT_FIELD_SPECS: Record<string, { type: 'C' | 'N'; length: number; decimals: number }> = {
@@ -393,7 +396,37 @@ function packCustomDbfFields(
  * Export CAD data as complete ESRI Shapefile ZIP bundle with .shp, .shx, .dbf, and .prj
  */
 export async function exportToShapefileZip(options: SHPExportBundleOptions): Promise<Blob> {
-  const { points, lines, polylines, polygons, texts = [], layers, encoding = 'euc-kr' } = options;
+  const {
+    points: rawPoints,
+    lines: rawLines,
+    polylines: rawPolylines,
+    polygons: rawPolygons,
+    texts: rawTexts = [],
+    layers,
+    encoding = 'euc-kr',
+    sourceCrs,
+    targetCrs
+  } = options;
+
+  const {
+    points,
+    lines,
+    polylines,
+    polygons,
+    texts,
+    metricLengths
+  } = reprojectCadDataset(
+    { points: rawPoints, lines: rawLines, polylines: rawPolylines, polygons: rawPolygons, texts: rawTexts },
+    sourceCrs,
+    targetCrs
+  );
+
+  const effectiveCrs = targetCrs || sourceCrs;
+  const prjContent =
+    effectiveCrs && effectiveCrs !== 'LOCAL'
+      ? COORDINATE_SYSTEMS[effectiveCrs]?.wktPrj || ''
+      : '';
+
   const zip = new JSZip();
 
   // .cpg content
@@ -524,6 +557,9 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
     zip.file('cad_points.shx', shx);
     zip.file('cad_points.dbf', dbf);
     zip.file('cad_points.cpg', cpgContent);
+    if (prjContent) {
+      zip.file('cad_points.prj', prjContent);
+    }
   }
 
   // Combine single lines and polylines into polyline features with Object Data (OD)
@@ -585,7 +621,7 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
     ) {
       return;
     }
-    const len = Math.sqrt(Math.pow(l.end.x - l.start.x, 2) + Math.pow(l.end.y - l.start.y, 2));
+    const len = metricLengths.get(l.id) ?? Math.sqrt(Math.pow(l.end.x - l.start.x, 2) + Math.pow(l.end.y - l.start.y, 2));
     const a = l.attributes || {};
     const props: Record<string, string | number> = {
       ID: lineFeatures.length + 1,
@@ -623,9 +659,11 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
         exportPts.push({ ...first });
       }
     }
-    let len = 0;
-    for (let i = 0; i < exportPts.length - 1; i++) {
-      len += Math.sqrt(Math.pow(exportPts[i + 1].x - exportPts[i].x, 2) + Math.pow(exportPts[i + 1].y - exportPts[i].y, 2));
+    let len = metricLengths.get(pl.id) ?? 0;
+    if (!metricLengths.has(pl.id)) {
+      for (let i = 0; i < exportPts.length - 1; i++) {
+        len += Math.sqrt(Math.pow(exportPts[i + 1].x - exportPts[i].x, 2) + Math.pow(exportPts[i + 1].y - exportPts[i].y, 2));
+      }
     }
     const a = pl.attributes || {};
     const props: Record<string, string | number> = {
@@ -663,9 +701,11 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
     if (first.x !== last.x || first.y !== last.y) {
       exportPts.push({ ...first });
     }
-    let len = 0;
-    for (let i = 0; i < exportPts.length - 1; i++) {
-      len += Math.sqrt(Math.pow(exportPts[i + 1].x - exportPts[i].x, 2) + Math.pow(exportPts[i + 1].y - exportPts[i].y, 2));
+    let len = metricLengths.get(pg.id) ?? 0;
+    if (!metricLengths.has(pg.id)) {
+      for (let i = 0; i < exportPts.length - 1; i++) {
+        len += Math.sqrt(Math.pow(exportPts[i + 1].x - exportPts[i].x, 2) + Math.pow(exportPts[i + 1].y - exportPts[i].y, 2));
+      }
     }
     const a = pg.attributes || {};
     const props: Record<string, string | number> = {
@@ -705,6 +745,9 @@ export async function exportToShapefileZip(options: SHPExportBundleOptions): Pro
     zip.file('cad_lines.shx', shx);
     zip.file('cad_lines.dbf', dbf);
     zip.file('cad_lines.cpg', cpgContent);
+    if (prjContent) {
+      zip.file('cad_lines.prj', prjContent);
+    }
   }
 
   // Generate and return zip blob (모든 선 및 외곽선은 cad_lines.shp로 통합 출력됨)

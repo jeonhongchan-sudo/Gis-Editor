@@ -19,7 +19,13 @@ import { CADLayer, CADLine, CADPoint, CADPolygon, CADPolyline, CADText, DxfDrawi
 import { downloadBlob, downloadTextFile, exportToShapefileZip } from '../utils/shpExporter';
 import { exportToGeoJson } from '../utils/geoJsonExporter';
 import { exportToDxf } from '../utils/dxfExporter';
-import { COORDINATE_SYSTEMS } from '../utils/projections';
+import {
+  COORDINATE_SYSTEMS,
+  isGeographicCrs,
+  reprojectCadDataset,
+  shouldReprojectCrs,
+  transformCoords
+} from '../utils/projections';
 
 interface ExportModalProps {
   layers: CADLayer[];
@@ -77,20 +83,56 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     successTimerRef.current = setTimeout(() => setExportSuccessMsg(null), 3000);
   };
 
-  // GeoJSON Export state
-  const [geoJsonMode, setGeoJsonMode] = useState<'backup' | 'wgs84'>('backup');
+  // Coordinate System (Reprojection on Export)
   const [sourceCrs, setSourceCrs] = useState<string>(() => {
     const candidate = defaultSourceCrs || 'EPSG:5186';
-    return COORDINATE_SYSTEMS[candidate]?.isTM ? candidate : 'EPSG:5186';
+    return COORDINATE_SYSTEMS[candidate] ? candidate : 'EPSG:5186';
+  });
+  const [targetCrs, setTargetCrs] = useState<string>(() => {
+    const candidate = defaultSourceCrs || 'EPSG:5186';
+    return COORDINATE_SYSTEMS[candidate] ? candidate : 'EPSG:5186';
   });
 
-  // 0. Export GeoJSON (Backup TM or Single Map WGS84)
+  const isReprojecting = shouldReprojectCrs(sourceCrs, targetCrs);
+  const targetIsGeo = isGeographicCrs(targetCrs);
+  const sampleCoord = (() => {
+    if (points.length > 0 && Number.isFinite(points[0].x) && Number.isFinite(points[0].y)) {
+      return { x: points[0].x, y: points[0].y };
+    }
+    if (lines.length > 0 && Number.isFinite(lines[0].start?.x) && Number.isFinite(lines[0].start?.y)) {
+      return { x: lines[0].start.x, y: lines[0].start.y };
+    }
+    if (polylines.length > 0 && polylines[0].points?.length > 0) {
+      return { x: polylines[0].points[0].x, y: polylines[0].points[0].y };
+    }
+    if (polygons.length > 0 && polygons[0].points?.length > 0) {
+      return { x: polygons[0].points[0].x, y: polygons[0].points[0].y };
+    }
+    return null;
+  })();
+  const previewTransformed = sampleCoord
+    ? transformCoords(sampleCoord.x, sampleCoord.y, sourceCrs, targetCrs)
+    : null;
+  const formatPreviewNum = (val: number, geo: boolean) =>
+    geo ? val.toFixed(6) : val.toFixed(2);
+
+  // GeoJSON Export state
+  const [geoJsonMode, setGeoJsonMode] = useState<'backup' | 'wgs84'>('backup');
+
+  // 0. Export GeoJSON (Backup or Single Map WGS84)
   const handleExportGeoJson = async () => {
     if (isProcessingRef.current) return;
     try {
       isProcessingRef.current = true;
 
       const isWgs84 = geoJsonMode === 'wgs84';
+      const effectiveTargetCrs = isWgs84
+        ? 'EPSG:4326'
+        : shouldReprojectCrs(sourceCrs, targetCrs)
+          ? targetCrs
+          : targetCrs !== 'LOCAL'
+            ? targetCrs
+            : undefined;
       const geojson = exportToGeoJson({
         points,
         lines,
@@ -99,18 +141,23 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         texts,
         layers,
         dxfMeta,
-        targetCrs: isWgs84 ? 'EPSG:4326' : undefined,
-        sourceCrs: isWgs84 ? sourceCrs : undefined,
+        targetCrs: effectiveTargetCrs,
+        sourceCrs: sourceCrs !== 'LOCAL' ? sourceCrs : undefined,
         applyLinearZ: false
       });
 
       const jsonStr = JSON.stringify(geojson, null, 2);
       const cleanName = (geoJsonFileName.trim() || `field_data_${todayStr}`).replace(/\.geojson$/i, '');
-      const suffix = isWgs84 ? '_wgs84' : '_backup';
+      const suffix = isWgs84 ? '_wgs84' : isReprojecting ? `_${targetCrs.replace(':', '')}` : '_backup';
       const filename = `${cleanName}${suffix}.geojson`;
 
       await downloadTextFile(jsonStr, filename, 'utf-8', 'application/geo+json');
-      showSuccess(`${isWgs84 ? 'WGS84 지도용' : '기기 통합 백업'} 파일(${filename})이 저장되었습니다.`);
+      const crsNote = isWgs84
+        ? 'WGS84 지도용'
+        : isReprojecting
+          ? `백업 (${targetCrs})`
+          : '기기 통합 백업';
+      showSuccess(`${crsNote} 파일(${filename})이 저장되었습니다.`);
     } catch (err: any) {
       alert('GeoJSON 생성 중 오류가 발생했습니다: ' + err.message);
     } finally {
@@ -123,19 +170,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     if (isProcessingRef.current) return;
     try {
       isProcessingRef.current = true;
+      const reprojected = reprojectCadDataset(
+        { points, lines, polylines, polygons, texts },
+        sourceCrs,
+        targetCrs
+      );
       const dxfContent = exportToDxf({
-        points,
-        lines,
-        polylines,
-        polygons,
-        texts,
+        points: reprojected.points,
+        lines: reprojected.lines,
+        polylines: reprojected.polylines,
+        polygons: reprojected.polygons,
+        texts: reprojected.texts,
         layers,
         dxfMeta
       });
       const cleanName = (dxfFileName.trim() || `cad_drawing_${todayStr}`).replace(/\.dxf$/i, '');
       const filename = `${cleanName}.dxf`;
       await downloadTextFile(dxfContent, filename, 'euc-kr', 'application/dxf');
-      showSuccess(`CAD 도면 파일(${filename})이 저장되었습니다.`);
+      showSuccess(
+        reprojected.reprojected
+          ? `CAD 도면(${filename}, ${sourceCrs} → ${targetCrs})이 저장되었습니다.`
+          : `CAD 도면 파일(${filename})이 저장되었습니다.`
+      );
     } catch (err: any) {
       alert('DXF 생성 중 오류가 발생했습니다: ' + err.message);
     } finally {
@@ -156,12 +212,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         polygons,
         texts,
         layers,
-        encoding: shpEncoding
+        encoding: shpEncoding,
+        sourceCrs,
+        targetCrs
       });
       const cleanName = (shpFileName.trim() || `gis_shapefiles_${todayStr}`).replace(/\.zip$/i, '');
       const filename = `${cleanName}.zip`;
       await downloadBlob(blob, filename);
-      showSuccess(`SHP 압축 파일(${filename})이 정상 생성되었습니다.`);
+      showSuccess(
+        isReprojecting
+          ? `SHP 압축 파일(${filename}, ${sourceCrs} → ${targetCrs}, .prj 포함)이 생성되었습니다.`
+          : targetCrs !== 'LOCAL'
+            ? `SHP 압축 파일(${filename}, ${targetCrs} .prj 포함)이 생성되었습니다.`
+            : `SHP 압축 파일(${filename})이 정상 생성되었습니다.`
+      );
     } catch (err: any) {
       alert('Shapefile 생성 중 오류가 발생했습니다: ' + err.message);
     } finally {
@@ -201,19 +265,26 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       });
       const customPtKeys = Array.from(customPtKeysSet);
       
+      const reprojected = reprojectCadDataset(
+        { points, lines: [], polylines: [], polygons: [], texts: [] },
+        sourceCrs,
+        targetCrs
+      );
+      const decimals = targetIsGeo ? 7 : 3;
+
       // Build CSV Header
       const headers = [
         '번호',
         '측점명',
-        'X(Easting)',
-        'Y(Northing)',
+        targetIsGeo ? '경도(Lon)' : 'X(Easting)',
+        targetIsGeo ? '위도(Lat)' : 'Y(Northing)',
         '고도(Z)',
         '레이어',
         ...customPtKeys
       ];
       const csvLines = [headers.join(',')];
       
-      points.forEach((p, idx) => {
+      reprojected.points.forEach((p, idx) => {
         const getLayerName = (id: string): string => {
           const l = layers.find(lay => lay.id === id);
           if (l) return l.name;
@@ -224,8 +295,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         const row: (string | number)[] = [
           idx + 1,
           `"${p.name || ''}"`,
-          p.x.toFixed(3),
-          p.y.toFixed(3),
+          p.x.toFixed(decimals),
+          p.y.toFixed(decimals),
           p.z !== undefined && Number.isFinite(p.z) ? p.z.toFixed(3) : '',
           `"${getLayerName(p.layerId)}"`
         ];
@@ -242,7 +313,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       const cleanName = (csvFileName.trim() || `survey_points_${todayStr}`).replace(/\.csv$/i, '');
       const filename = `${cleanName}.csv`;
       await downloadTextFile(csvLines.join('\n'), filename, csvEncoding, 'text/csv');
-      showSuccess(`${filename} 측점 CSV가 저장되었습니다.`);
+      showSuccess(
+        reprojected.reprojected
+          ? `${filename} 측점 CSV(${sourceCrs} → ${targetCrs})가 저장되었습니다.`
+          : `${filename} 측점 CSV가 저장되었습니다.`
+      );
     } finally {
       isProcessingRef.current = false;
     }
@@ -304,6 +379,59 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
         </div>
 
+        {/* Unified Export Coordinate System Bar */}
+        <div className="px-3.5 py-2.5 bg-indigo-50/70 dark:bg-indigo-950/40 border-b border-indigo-200/80 dark:border-indigo-800/60 space-y-1.5 text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                <Globe2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                현재 도면 좌표계 (원본)
+              </span>
+              <select
+                value={sourceCrs}
+                onChange={e => setSourceCrs(e.target.value)}
+                className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-indigo-200 rounded-xl px-2.5 py-1.5 outline-none font-semibold"
+              >
+                {Object.values(COORDINATE_SYSTEMS).map(cs => (
+                  <option key={cs.code} value={cs.code}>
+                    {cs.code} · {cs.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-bold text-indigo-700 dark:text-indigo-300">
+                내보낼 좌표계 (납품용 대상)
+              </span>
+              <select
+                value={targetCrs}
+                onChange={e => setTargetCrs(e.target.value)}
+                className="w-full bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-600/80 text-indigo-700 dark:text-indigo-300 rounded-xl px-2.5 py-1.5 outline-none font-bold"
+              >
+                {Object.values(COORDINATE_SYSTEMS).map(cs => (
+                  <option key={cs.code} value={cs.code}>
+                    {cs.code} · {cs.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {sampleCoord && previewTransformed && (
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-slate-600 dark:text-slate-300 pt-0.5">
+              <span>
+                샘플 ({sourceCrs}): {formatPreviewNum(sampleCoord.x, isGeographicCrs(sourceCrs))}, {formatPreviewNum(sampleCoord.y, isGeographicCrs(sourceCrs))}
+                {' → '}
+                <strong className="text-indigo-700 dark:text-indigo-300">
+                  ({targetCrs}): {formatPreviewNum(previewTransformed.x, targetIsGeo)}, {formatPreviewNum(previewTransformed.y, targetIsGeo)}
+                </strong>
+              </span>
+              <span className="font-sans font-semibold text-indigo-600 dark:text-indigo-400">
+                {isReprojecting ? '자동 좌표변환 적용' : '원본 좌표 유지'}
+              </span>
+            </div>
+          )}
+        </div>
+
         {/* Success Alert */}
         {exportSuccessMsg && (
           <div className="mx-4 mt-3 p-3 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-700 rounded-xl flex items-center gap-2 text-emerald-700 dark:text-emerald-300 text-xs animate-in fade-in">
@@ -355,20 +483,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
 
               {geoJsonMode === 'wgs84' && (
-                <div className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-sky-100 dark:border-sky-800 flex flex-col gap-1.5 animate-in slide-in-from-top-1 duration-200">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-500 font-bold">현재 도면의 원본 좌표계 선택:</span>
-                    <Info className="w-3 h-3 text-sky-400" />
-                  </div>
-                  <select 
-                    value={sourceCrs}
-                    onChange={e => setSourceCrs(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sky-600 dark:text-sky-400 text-[11px] rounded-lg p-2 outline-none font-bold"
-                  >
-                    {Object.values(COORDINATE_SYSTEMS).filter(cs => cs.isTM).map(cs => (
-                      <option key={cs.code} value={cs.code}>{cs.name}</option>
-                    ))}
-                  </select>
+                <div className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-sky-100 dark:border-sky-800 flex items-center gap-1.5 text-[11px] text-sky-700 dark:text-sky-300">
+                  <Info className="w-3.5 h-3.5 shrink-0" />
+                  <span>상단 원본 좌표계(<strong>{sourceCrs}</strong>) 기준에서 <strong>EPSG:4326(WGS84)</strong>로 자동 변환됩니다.</span>
                 </div>
               )}
             </div>
@@ -451,8 +568,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800 text-xs">
               <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                <Info className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                <span className="text-slate-500 dark:text-slate-400">좌표계 정보(PRJ)는 포함되지 않습니다. (외부 앱에서 설정 권장)</span>
+                <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span className="text-slate-600 dark:text-slate-300">
+                  {targetCrs !== 'LOCAL' && COORDINATE_SYSTEMS[targetCrs]?.wktPrj
+                    ? <>좌표계 정의 파일(<strong>.prj · {targetCrs}</strong>)이 ZIP에 함께 포함됩니다.</>
+                    : <>로컬 좌표계는 좌표계 정보(.prj)가 포함되지 않습니다.</>}
+                </span>
               </div>
             </div>
 

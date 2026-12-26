@@ -78,6 +78,66 @@ export function isLightMapBackdrop(mapLayer: VWorldMapLayer, theme: 'light' | 'd
   return theme === 'light';
 }
 
+const nearWhiteCache = new Map<string, boolean>();
+
+function isNearWhiteColor(raw: string): boolean {
+  const key = raw.trim().toLowerCase();
+  const cached = nearWhiteCache.get(key);
+  if (cached !== undefined) return cached;
+
+  let result = false;
+  if (key === 'white' || key === 'snow' || key === 'ivory' || key === 'whitesmoke' || key === 'ghostwhite') {
+    result = true;
+  } else if (key.startsWith('#')) {
+    const hex = key.slice(1);
+    let r = -1;
+    let g = -1;
+    let b = -1;
+    if (hex.length === 3 || hex.length === 4) {
+      r = parseInt(hex[0] + hex[0], 16);
+      g = parseInt(hex[1] + hex[1], 16);
+      b = parseInt(hex[2] + hex[2], 16);
+    } else if (hex.length === 6 || hex.length === 8) {
+      r = parseInt(hex.slice(0, 2), 16);
+      g = parseInt(hex.slice(2, 4), 16);
+      b = parseInt(hex.slice(4, 6), 16);
+    }
+    if (r >= 0 && g >= 0 && b >= 0) {
+      // Check all channels high (avoids inverting pure yellow #ffff00, cyan #00ffff, lime #00ff00)
+      result = Math.min(r, g, b) >= 200;
+    }
+  } else if (key.startsWith('rgb')) {
+    const m = key.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    if (m) {
+      const r = Number(m[1]);
+      const g = Number(m[2]);
+      const b = Number(m[3]);
+      result = Math.min(r, g, b) >= 200;
+    }
+  }
+
+  if (nearWhiteCache.size > 512) {
+    nearWhiteCache.clear();
+  }
+  nearWhiteCache.set(key, result);
+  return result;
+}
+
+export function resolveBackdropColor(
+  rawColor: string | undefined,
+  isLightBackdrop: boolean,
+  fallbackDark = '#f8fafc',
+  fallbackLight = '#0f172a'
+): string {
+  if (!rawColor) {
+    return isLightBackdrop ? fallbackLight : fallbackDark;
+  }
+  if (isLightBackdrop && isNearWhiteColor(rawColor)) {
+    return fallbackLight;
+  }
+  return rawColor;
+}
+
 export function loadLabelFontConfig(): LabelFontConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

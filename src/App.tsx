@@ -107,7 +107,7 @@ export default function App() {
     const savedOpacity = Number(localStorage.getItem('vworld_map_opacity'));
     const savedCrs = localStorage.getItem('vworld_source_crs');
     const validLayers: VWorldMapLayer[] = ['off', 'Base', 'Satellite'];
-    const validCrs = savedCrs && COORDINATE_SYSTEMS[savedCrs]?.isTM ? savedCrs : 'EPSG:5186';
+    const validCrs = savedCrs && COORDINATE_SYSTEMS[savedCrs] && savedCrs !== 'LOCAL' ? savedCrs : 'EPSG:5186';
     return {
       layer: savedLayer && validLayers.includes(savedLayer) ? savedLayer : 'off',
       opacity: Number.isFinite(savedOpacity) && savedOpacity >= 0.2 && savedOpacity <= 1 ? savedOpacity : 0.75,
@@ -3626,6 +3626,7 @@ export default function App() {
           bundle={odbBundle}
           layers={layers}
           dxfMeta={dxfMeta}
+          defaultSourceCrs={mapConfig.sourceCrs}
           onExported={msg => {
             appendCadCmdLog(msg, 'ok');
             showCadToast(msg);

@@ -4,7 +4,7 @@
  */
 
 import React, { useRef, useEffect, useCallback, useState, useMemo } from 'react';
-import { Focus, MapPin, Map as MapIcon, X, EyeOff, LocateFixed, Lock } from 'lucide-react';
+import { Focus, MapPin, Map as MapIcon, X, EyeOff, LocateFixed } from 'lucide-react';
 import { COORDINATE_SYSTEMS } from '../utils/projections';
 import {
   VWorldMapLayer,
@@ -68,7 +68,8 @@ import {
   DEFAULT_LABEL_FONT,
   LabelFontConfig,
   getFontFamilyCss,
-  isLightMapBackdrop
+  isLightMapBackdrop,
+  resolveBackdropColor
 } from '../utils/labelFont';
 import {
   getCadTextBaselineSegment,
@@ -341,13 +342,6 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   useEffect(() => {
     setBreakFirstHit(null);
   }, [tool, breakMode]);
-
-  // Automatically close the VWorld map menu when switching to CAD mode
-  useEffect(() => {
-    if (viewMode === 'cad' && mapMenuOpen) {
-      setMapMenuOpen(false);
-    }
-  }, [viewMode, mapMenuOpen]);
 
   useEffect(() => {
     return () => {
@@ -2278,9 +2272,11 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     ctx.fillStyle = theme === 'dark' ? '#090d16' : '#f8fafc';
     ctx.fillRect(0, 0, width, height);
 
-    // 1.5 VWorld WMTS Background Map Overlay (GIS mode only; locked in CAD mode)
-    const mapActive = viewMode !== 'cad' && mapConfig.layer !== 'off';
+    // 1.5 VWorld WMTS Background Map Overlay (available in both GIS and CAD modes)
+    const mapActive = mapConfig.layer !== 'off';
     const isLightBackdrop = isLightMapBackdrop(mapActive ? mapConfig.layer : 'off', theme);
+    const adaptColor = (raw: string | undefined, fallback: string) =>
+      isLightBackdrop ? resolveBackdropColor(raw, true, fallback, '#0f172a') : (raw || fallback);
     const activeFontCss = getFontFamilyCss(labelFont.family);
     const labelWeight =
       labelFont.styleMode === 'bold-halo'
@@ -2336,7 +2332,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       if (pMaxX < visMinX || pMinX > visMaxX || pMaxY < visMinY || pMinY > visMaxY) return;
 
       const isSelected = selectedSet.has(pg.id);
-      const color = isSelected ? '#f59e0b' : (pg.color || layer?.color || '#38bdf8');
+      const color = isSelected ? '#f59e0b' : adaptColor(pg.color || layer?.color, '#38bdf8');
 
       ctx.beginPath();
       const first = getScreen(pg.points[0]);
@@ -2422,7 +2418,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       if (pMaxX < visMinX || pMinX > visMaxX || pMaxY < visMinY || pMinY > visMaxY) return;
 
       const isSelected = selectedSet.has(pl.id);
-      const color = isSelected ? '#f59e0b' : (pl.color || layer?.color || '#38bdf8');
+      const color = isSelected ? '#f59e0b' : adaptColor(pl.color || layer?.color, '#38bdf8');
 
       ctx.beginPath();
       const first = getScreen(pl.points[0]);
@@ -2468,10 +2464,10 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           ctx.fillStyle = isSelected
             ? (isLightBackdrop ? '#d97706' : '#fbbf24')
             : (viewMode === 'cad'
-              ? (pl.color || layer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc'))
+              ? adaptColor(pl.color || layer?.color, isLightBackdrop ? '#0f172a' : '#f8fafc')
               : labelFont.styleMode === 'simple'
                 ? (isLightBackdrop ? '#1e293b' : '#f1f5f9')
-                : (pl.color || layer?.color || (isLightBackdrop ? '#0f172a' : '#f8fafc')));
+                : adaptColor(pl.color || layer?.color, isLightBackdrop ? '#0f172a' : '#f8fafc'));
 
           if (isLeaderStyle && pl.points.length >= 2) {
             const pA = pl.points[pl.points.length - 2];
@@ -2556,7 +2552,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.beginPath();
         ctx.moveTo(sp1.x, sp1.y);
         ctx.lineTo(sp2.x, sp2.y);
-        ctx.strokeStyle = isSelected ? '#f59e0b' : (l.color || layer?.color || '#38bdf8');
+        ctx.strokeStyle = isSelected ? '#f59e0b' : adaptColor(l.color || layer?.color, '#38bdf8');
         ctx.lineWidth = isSelected ? 4 : (layer?.lineWidth || 1.5);
         ctx.stroke();
       }
@@ -2689,7 +2685,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         const pxHeight = meta.height * z;
         if (pxHeight < 2.2 && !isSelected) continue;
         const drawHeight = isSelected ? Math.max(1.2, pxHeight) : pxHeight;
-        const fill = isSelected ? selectedFill : (pt.color || layerRef?.color || defaultFill);
+        const fill = isSelected ? selectedFill : adaptColor(pt.color || layerRef?.color, defaultFill);
         drawCadCachedText(sx, sy, meta, drawHeight, fill, isSelected);
       }
 
@@ -2720,7 +2716,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         }
 
         const drawHeight = isSelected ? Math.max(1.2, pxHeight) : pxHeight;
-        const fill = isSelected ? selectedFill : (txt.color || tLayer?.color || defaultFill);
+        const fill = isSelected ? selectedFill : adaptColor(txt.color || tLayer?.color, defaultFill);
         drawCadCachedText(sx, sy, meta, drawHeight, fill, isSelected);
       }
 
@@ -2766,7 +2762,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           ctx.stroke();
         }
 
-        const ptColor = isSelected ? '#fbbf24' : (pt.color || layer?.color || '#ef4444');
+        const ptColor = isSelected ? '#fbbf24' : adaptColor(pt.color || layer?.color, '#ef4444');
         ctx.strokeStyle = ptColor;
         ctx.fillStyle = ptColor;
         ctx.lineWidth = 1.5;
@@ -2988,14 +2984,14 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
               ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
               ctx.fillStyle = isSelected
                 ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-                : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
+                : adaptColor(pt.color || layerRef?.color, isLightBackdrop ? '#1e293b' : '#e2e8f0');
             } else if (labelFont.styleMode === 'layer') {
               ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.92)' : 'rgba(9, 13, 22, 0.85)';
               ctx.lineWidth = 1.8;
               ctx.strokeText(labelText, chosenCandidate.tx, chosenCandidate.ty);
               ctx.fillStyle = isSelected
                 ? (isLightBackdrop ? '#d97706' : '#fbbf24')
-                : (pt.color || layerRef?.color || (isLightBackdrop ? '#1e293b' : '#e2e8f0'));
+                : adaptColor(pt.color || layerRef?.color, isLightBackdrop ? '#1e293b' : '#e2e8f0');
             } else {
               // Simple clean mode (121510 reference look): lightweight regular text + whisper-thin readability halo on maps
               if (mapActive) {
@@ -3028,7 +3024,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       if (pxHeight < 0.2) continue; 
       const renderPxHeight = Math.max(9.5, pxHeight); 
 
-      ctx.fillStyle = isSelected ? '#f59e0b' : (txt.color || tLayer?.color || (isLightBackdrop ? '#1e293b' : '#ffffff'));
+      ctx.fillStyle = isSelected ? '#f59e0b' : adaptColor(txt.color || tLayer?.color, isLightBackdrop ? '#1e293b' : '#ffffff');
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, isSelected ? 3.5 : 2, 0, Math.PI * 2);
       ctx.fill();
@@ -3053,7 +3049,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ? (isLightBackdrop ? '#d97706' : '#fbbf24')
         : labelFont.styleMode === 'simple'
           ? (isLightBackdrop ? '#1e293b' : '#f1f5f9')
-          : (txt.color || tLayer?.color || (isLightBackdrop ? '#1e293b' : '#ffffff'));
+          : adaptColor(txt.color || tLayer?.color, isLightBackdrop ? '#1e293b' : '#ffffff');
       ctx.fillText(txt.text, 4, 0);
 
       if (isSelected) {
@@ -4716,8 +4712,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         onDoubleClick={handleDoubleClick}
       />
 
-      {/* VWorld Attribution Watermark when Map is Active (GIS mode only) */}
-      {viewMode !== 'cad' && mapConfig.layer !== 'off' && (
+      {/* VWorld Attribution Watermark when Map is Active */}
+      {mapConfig.layer !== 'off' && (
         <div className="pointer-events-none absolute left-3 bottom-1 sm:bottom-2 z-10 px-2 py-0.5 rounded-md bg-slate-950/60 text-slate-200 text-[9px] font-sans backdrop-blur-sm border border-white/10">
           © VWorld (국토교통부) · {mapConfig.sourceCrs}
         </div>
@@ -4725,7 +4721,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
 
       {/* Floating Map Overlay Selector + AutoCAD Z-E (Zoom Extents) Button */}
       <div className="absolute right-3.5 bottom-20 sm:bottom-7 z-20 pointer-events-none flex flex-col items-end gap-2">
-        {viewMode !== 'cad' && mapMenuOpen && (
+        {mapMenuOpen && (
           <div className="pointer-events-auto w-72 max-w-[calc(100vw-28px)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/90 rounded-2xl shadow-2xl p-3 space-y-2.5 animate-in fade-in slide-in-from-bottom-2 duration-150">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
               <div className="flex items-center gap-1.5">
@@ -4796,7 +4792,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
 
                 <div className="space-y-1">
                   <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    도면 좌표계 (TM)
+                    도면 좌표계 (VWorld 연동)
                   </label>
                   <select
                     value={mapConfig.sourceCrs}
@@ -4804,7 +4800,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-sky-300 text-[11px] rounded-xl px-2 py-1.5 outline-none font-semibold"
                   >
                     {Object.values(COORDINATE_SYSTEMS)
-                      .filter(cs => cs.isTM)
+                      .filter(cs => cs.code !== 'LOCAL')
                       .map(cs => (
                         <option key={cs.code} value={cs.code}>
                           {cs.code} · {cs.name}
@@ -4864,36 +4860,17 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         </button>
 
         <button
-          onClick={() => {
-            if (viewMode === 'cad') {
-              showNodeHint('CAD 모드에서는 배경지도가 잠겨 있습니다. GIS 모드에서 전환하세요.');
-              return;
-            }
-            setMapMenuOpen(prev => !prev);
-          }}
-          title={
-            viewMode === 'cad'
-              ? 'CAD 모드에서는 VWorld 배경지도가 잠겨 있습니다 (GIS 모드 전용)'
-              : 'VWorld 배경지도 설정'
-          }
-          aria-disabled={viewMode === 'cad'}
+          onClick={() => setMapMenuOpen(prev => !prev)}
+          title="VWorld 배경지도 설정"
           className={`pointer-events-auto relative flex items-center gap-1.5 px-2.5 py-2.5 rounded-2xl shadow-xl backdrop-blur-md border transition active:scale-95 ${
-            viewMode === 'cad'
-              ? 'bg-slate-200/80 dark:bg-slate-900/70 text-slate-400 dark:text-slate-500 border-slate-300/80 dark:border-slate-700/80 cursor-not-allowed'
-              : mapConfig.layer !== 'off'
-                ? 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400 shadow-sky-600/30'
-                : 'bg-white/90 dark:bg-slate-900/90 hover:bg-sky-600 text-slate-700 dark:text-slate-200 hover:text-white border-slate-200 dark:border-slate-700 hover:border-sky-500'
+            mapConfig.layer !== 'off'
+              ? 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400 shadow-sky-600/30'
+              : 'bg-white/90 dark:bg-slate-900/90 hover:bg-sky-600 text-slate-700 dark:text-slate-200 hover:text-white border-slate-200 dark:border-slate-700 hover:border-sky-500'
           }`}
         >
           <MapIcon className="w-5 h-5" />
-          {viewMode === 'cad' ? (
-            <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-700 dark:bg-slate-800 border border-white/80 dark:border-slate-600 flex items-center justify-center shadow">
-              <Lock className="w-2.5 h-2.5 text-amber-400" />
-            </span>
-          ) : (
-            activeMapSpec && (
-              <span className="text-[11px] font-bold pr-0.5">{activeMapSpec.shortLabel}</span>
-            )
+          {activeMapSpec && (
+            <span className="text-[11px] font-bold pr-0.5">{activeMapSpec.shortLabel}</span>
           )}
         </button>
 
