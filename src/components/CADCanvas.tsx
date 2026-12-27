@@ -86,7 +86,8 @@ import {
   EjSettings,
   computeEjLeaderAndText,
   computeEjSectionPlan,
-  findNearestCorner
+  findNearestCorner,
+  snapEjCardinalAngleRad
 } from '../utils/ejOperations';
 import {
   HspLeaderTextPlan,
@@ -4385,48 +4386,103 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.strokeRect(sc.x - 6, sc.y - 6, 12, 12);
       }
 
-      // Draw finalized or live leader + text
-      const liveLeader: EjLeaderTextPlan | null =
-        ejWorkflow.leaderPlan ||
-        (ejWorkflow.step === 'textDir' && ejWorkflow.pt1 && ejWorkflow.pt2
-          ? computeEjLeaderAndText(
-              ejWorkflow.settings,
-              ejWorkflow.layout,
-              ejWorkflow.targetLength,
-              ejWorkflow.pt1,
-              ejWorkflow.pt2,
-              effectivePreviewCursor,
-              dxfMeta
-            )
-          : null);
+      // Shared crisp text preview renderer with optional interference bounding box
+      const drawPreviewSpecText = (
+        pos: Point2D,
+        str: string,
+        thtWorld: number,
+        rotDeg: number,
+        effX: number,
+        fillColor: string,
+        showBox: boolean,
+        boxColorRgb: string
+      ) => {
+        if (!str) return;
+        const sp = getScreen(pos);
+        const pxH = Math.max(4, thtWorld * view.zoom);
+        const capScale = getCadCapHeightScale(activeFontCss);
+        ctx.save();
+        ctx.translate(sp.x, sp.y);
+        if (rotDeg) ctx.rotate((-rotDeg * Math.PI) / 180);
+        if (Math.abs(effX - 1) >= 1e-3) ctx.scale(effX, 1);
+        ctx.font = `400 ${pxH * capScale}px ${activeFontCss}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
 
-      if (ejWorkflow.step === 'leaderElbow' && ejWorkflow.pt1) {
-        const sp1 = getScreen(ejWorkflow.pt1);
-        ctx.fillStyle = previewColor;
-        ctx.beginPath();
-        ctx.arc(sp1.x, sp1.y, 4.5, 0, Math.PI * 2);
-        ctx.fill();
-        if (effectivePreviewCursor) {
-          const sp2 = getScreen(effectivePreviewCursor);
-          ctx.strokeStyle = previewColor;
-          ctx.lineWidth = 2;
-          ctx.setLineDash([5, 4]);
-          ctx.beginPath();
-          ctx.moveTo(sp1.x, sp1.y);
-          ctx.lineTo(sp2.x, sp2.y);
-          ctx.stroke();
+        if (showBox) {
+          const tw = ctx.measureText(str).width;
+          const padX = 2 / Math.max(effX, 0.25);
+          const padY = Math.max(1.5, pxH * 0.12);
+          ctx.fillStyle = `rgba(${boxColorRgb}, 0.14)`;
+          ctx.fillRect(-padX, -pxH - padY * 0.5, tw + padX * 2, pxH + padY * 1.4);
+          ctx.strokeStyle = `rgba(${boxColorRgb}, 0.72)`;
+          ctx.lineWidth = 1 / Math.max(effX, 0.25);
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(-padX, -pxH - padY * 0.5, tw + padX * 2, pxH + padY * 1.4);
           ctx.setLineDash([]);
         }
+
+        ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.92)' : 'rgba(9, 13, 22, 0.9)';
+        ctx.lineWidth = Math.max(2, Math.min(4.2, pxH * 0.18)) / Math.max(effX, 0.25);
+        ctx.lineJoin = 'round';
+        ctx.strokeText(str, 0, 0);
+        ctx.fillStyle = fillColor;
+        ctx.fillText(str, 0, 0);
+        ctx.restore();
+      };
+
+      // Compute finalized or live leader + text preview (starts immediately once pt1 is chosen!)
+      let liveLeader: EjLeaderTextPlan | null = ejWorkflow.leaderPlan || null;
+      let isElbowPreview = false;
+
+      if (!liveLeader && ejWorkflow.step === 'textDir' && ejWorkflow.pt1 && ejWorkflow.pt2) {
+        liveLeader = computeEjLeaderAndText(
+          ejWorkflow.settings,
+          ejWorkflow.layout,
+          ejWorkflow.targetLength,
+          ejWorkflow.pt1,
+          ejWorkflow.pt2,
+          effectivePreviewCursor,
+          dxfMeta
+        );
+      } else if (!liveLeader && ejWorkflow.step === 'leaderElbow' && ejWorkflow.pt1) {
+        const rawHt = parseFloat(ejWorkflow.settings.txtHt);
+        const safeTht = Number.isFinite(rawHt) && rawHt > 0 ? rawHt : 1.0;
+        const hasMove =
+          effectivePreviewCursor &&
+          Math.hypot(
+            effectivePreviewCursor.x - ejWorkflow.pt1.x,
+            effectivePreviewCursor.y - ejWorkflow.pt1.y
+          ) > 1e-4;
+        const previewPt2: Point2D = hasMove
+          ? effectivePreviewCursor!
+          : { x: ejWorkflow.pt1.x + safeTht * 2, y: ejWorkflow.pt1.y + safeTht * 2 };
+        const dxElbow = previewPt2.x - ejWorkflow.pt1.x;
+        const previewDirPt: Point2D = {
+          x: previewPt2.x + (dxElbow >= 0 ? 1 : -1),
+          y: previewPt2.y
+        };
+        liveLeader = computeEjLeaderAndText(
+          ejWorkflow.settings,
+          ejWorkflow.layout,
+          ejWorkflow.targetLength,
+          ejWorkflow.pt1,
+          previewPt2,
+          previewDirPt,
+          dxfMeta
+        );
+        isElbowPreview = true;
       }
 
       if (liveLeader) {
         const sp1 = getScreen(liveLeader.pt1);
         const sp2 = getScreen(liveLeader.pt2);
         const sp3 = getScreen(liveLeader.pt3);
+        const isFinalized = Boolean(ejWorkflow.leaderPlan);
 
         ctx.strokeStyle = previewColor;
-        ctx.lineWidth = 2;
-        ctx.setLineDash(ejWorkflow.leaderPlan ? [] : [5, 4]);
+        ctx.lineWidth = isFinalized ? 2 : 1.9;
+        ctx.setLineDash(isFinalized ? [] : [5, 4]);
         ctx.beginPath();
         ctx.moveTo(sp1.x, sp1.y);
         ctx.lineTo(sp2.x, sp2.y);
@@ -4434,37 +4490,64 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
+        // Anchor dots for pt1 (start) and pt2 (elbow) during interactive placement
+        if (!isFinalized) {
+          ctx.fillStyle = previewColor;
+          ctx.beginPath();
+          ctx.arc(sp1.x, sp1.y, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = isLightBackdrop ? '#ffffff' : '#0f172a';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(sp2.x, sp2.y, 3.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+
         const previewStyle = resolveCadStyleMetrics(
           ejWorkflow.settings.txtSt || dxfMeta?.defaultTextStyle,
           dxfMeta
         );
-        const capScale = getCadCapHeightScale(activeFontCss);
+        const ejTextColor = isLightBackdrop ? '#b45309' : '#fbbf24';
+        const showBox = !isFinalized;
 
-        const drawEjPreviewText = (pos: Point2D, str: string) => {
-          const sp = getScreen(pos);
-          const pxH = Math.max(4, liveLeader.tht * view.zoom);
-          const effX = computeCadCanvasXScale(
-            str,
+        const mainEffX = computeCadCanvasXScale(
+          liveLeader.mainDisplay,
+          activeFontCss,
+          previewStyle.widthFactor,
+          previewStyle.isShxFont
+        );
+        ctx.save();
+        if (isElbowPreview) ctx.globalAlpha = 0.9;
+        drawPreviewSpecText(
+          liveLeader.txtPt,
+          liveLeader.mainDisplay,
+          liveLeader.tht,
+          liveLeader.textRotDeg,
+          mainEffX,
+          ejTextColor,
+          showBox,
+          '245, 158, 11'
+        );
+        if (liveLeader.subPipe && liveLeader.subTxtPt) {
+          const subEffX = computeCadCanvasXScale(
+            liveLeader.subPipe,
             activeFontCss,
             previewStyle.widthFactor,
             previewStyle.isShxFont
           );
-          ctx.save();
-          ctx.translate(sp.x, sp.y);
-          if (liveLeader.textRotDeg) ctx.rotate((-liveLeader.textRotDeg * Math.PI) / 180);
-          if (Math.abs(effX - 1) >= 1e-3) ctx.scale(effX, 1);
-          ctx.font = `400 ${pxH * capScale}px ${activeFontCss}`;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'alphabetic';
-          ctx.fillStyle = '#fbbf24';
-          ctx.fillText(str, 0, 0);
-          ctx.restore();
-        };
-
-        drawEjPreviewText(liveLeader.txtPt, liveLeader.mainDisplay);
-        if (liveLeader.subPipe && liveLeader.subTxtPt) {
-          drawEjPreviewText(liveLeader.subTxtPt, liveLeader.subPipe);
+          drawPreviewSpecText(
+            liveLeader.subTxtPt,
+            liveLeader.subPipe,
+            liveLeader.tht,
+            liveLeader.textRotDeg,
+            subEffX,
+            ejTextColor,
+            showBox,
+            '245, 158, 11'
+          );
         }
+        ctx.restore();
       }
 
       if (ejWorkflow.step === 'sectionBase' && effectivePreviewCursor) {
@@ -4499,14 +4582,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       }
 
       if (ejWorkflow.step === 'sectionDir' && ejWorkflow.secPt) {
-        const secAngRad =
-          effectivePreviewCursor &&
-          Math.hypot(effectivePreviewCursor.x - ejWorkflow.secPt.x, effectivePreviewCursor.y - ejWorkflow.secPt.y) > 1e-6
-            ? Math.atan2(
-                effectivePreviewCursor.y - ejWorkflow.secPt.y,
-                effectivePreviewCursor.x - ejWorkflow.secPt.x
-              )
-            : 0;
+        const secAngRad = snapEjCardinalAngleRad(ejWorkflow.secPt, effectivePreviewCursor);
         const secPlan = computeEjSectionPlan(ejWorkflow.secPt, ejWorkflow.settings.grid, secAngRad);
         if (secPlan) {
           ctx.strokeStyle = previewColor;
@@ -4610,27 +4686,12 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.strokeRect(sc.x - 6, sc.y - 6, 12, 12);
       }
 
-      if (hspWorkflow.step === 'leaderElbow' && hspWorkflow.pt1) {
-        const sp1 = getScreen(hspWorkflow.pt1);
-        ctx.fillStyle = previewLineColor;
-        ctx.beginPath();
-        ctx.arc(sp1.x, sp1.y, 4.5, 0, Math.PI * 2);
-        ctx.fill();
-        if (effectivePreviewCursor) {
-          const sp2 = getScreen(effectivePreviewCursor);
-          ctx.strokeStyle = previewLineColor;
-          ctx.lineWidth = 2;
-          ctx.setLineDash([5, 4]);
-          ctx.beginPath();
-          ctx.moveTo(sp1.x, sp1.y);
-          ctx.lineTo(sp2.x, sp2.y);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-      }
+      // Live HSP leader + text preview starting immediately once pt1 is chosen!
+      let liveHspPlan: HspLeaderTextPlan | null = null;
+      let isHspElbowPreview = false;
 
       if (hspWorkflow.step === 'textDir' && hspWorkflow.pt1 && hspWorkflow.pt2) {
-        const livePlan: HspLeaderTextPlan = computeHspLeaderAndText(
+        liveHspPlan = computeHspLeaderAndText(
           hspWorkflow.settings,
           hspWorkflow.targetLength,
           hspWorkflow.pt1,
@@ -4638,9 +4699,38 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           effectivePreviewCursor,
           dxfMeta
         );
-        const sp1 = getScreen(livePlan.pt1);
-        const sp2 = getScreen(livePlan.pt2);
-        const sp3 = getScreen(livePlan.pt3);
+      } else if (hspWorkflow.step === 'leaderElbow' && hspWorkflow.pt1) {
+        const rawHt = parseFloat(hspWorkflow.settings.txtHt);
+        const safeTht = Number.isFinite(rawHt) && rawHt > 0 ? rawHt : 1.0;
+        const hasMove =
+          effectivePreviewCursor &&
+          Math.hypot(
+            effectivePreviewCursor.x - hspWorkflow.pt1.x,
+            effectivePreviewCursor.y - hspWorkflow.pt1.y
+          ) > 1e-4;
+        const previewPt2: Point2D = hasMove
+          ? effectivePreviewCursor!
+          : { x: hspWorkflow.pt1.x + safeTht * 2, y: hspWorkflow.pt1.y + safeTht * 2 };
+        const dxElbow = previewPt2.x - hspWorkflow.pt1.x;
+        const previewDirPt: Point2D = {
+          x: previewPt2.x + (dxElbow >= 0 ? 1 : -1),
+          y: previewPt2.y
+        };
+        liveHspPlan = computeHspLeaderAndText(
+          hspWorkflow.settings,
+          hspWorkflow.targetLength,
+          hspWorkflow.pt1,
+          previewPt2,
+          previewDirPt,
+          dxfMeta
+        );
+        isHspElbowPreview = true;
+      }
+
+      if (liveHspPlan) {
+        const sp1 = getScreen(liveHspPlan.pt1);
+        const sp2 = getScreen(liveHspPlan.pt2);
+        const sp3 = getScreen(liveHspPlan.pt3);
 
         ctx.strokeStyle = previewLineColor;
         ctx.lineWidth = 2;
@@ -4652,28 +4742,58 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
+        ctx.fillStyle = previewLineColor;
+        ctx.beginPath();
+        ctx.arc(sp1.x, sp1.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = isLightBackdrop ? '#ffffff' : '#0f172a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(sp2.x, sp2.y, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
         const previewStyle = resolveCadStyleMetrics(
           hspWorkflow.settings.txtSt || dxfMeta?.defaultTextStyle,
           dxfMeta
         );
         const capScale = getCadCapHeightScale(activeFontCss);
         const effX = computeCadCanvasXScale(
-          livePlan.jewonDisplay,
+          liveHspPlan.jewonDisplay,
           activeFontCss,
           previewStyle.widthFactor,
           previewStyle.isShxFont
         );
-        const spTxt = getScreen(livePlan.txtPt);
-        const pxH = Math.max(4, livePlan.tht * view.zoom);
+        const spTxt = getScreen(liveHspPlan.txtPt);
+        const pxH = Math.max(4, liveHspPlan.tht * view.zoom);
         ctx.save();
+        if (isHspElbowPreview) ctx.globalAlpha = 0.9;
         ctx.translate(spTxt.x, spTxt.y);
-        if (livePlan.textRotDeg) ctx.rotate((-livePlan.textRotDeg * Math.PI) / 180);
+        if (liveHspPlan.textRotDeg) ctx.rotate((-liveHspPlan.textRotDeg * Math.PI) / 180);
         if (Math.abs(effX - 1) >= 1e-3) ctx.scale(effX, 1);
         ctx.font = `400 ${pxH * capScale}px ${activeFontCss}`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
+
+        // Translucent interference bounding box behind HSP text preview
+        const tw = ctx.measureText(liveHspPlan.jewonDisplay).width;
+        const padX = 2 / Math.max(effX, 0.25);
+        const padY = Math.max(1.5, pxH * 0.12);
+        ctx.fillStyle = 'rgba(6, 182, 212, 0.14)';
+        ctx.fillRect(-padX, -pxH - padY * 0.5, tw + padX * 2, pxH + padY * 1.4);
+        ctx.strokeStyle = 'rgba(6, 182, 212, 0.75)';
+        ctx.lineWidth = 1 / Math.max(effX, 0.25);
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(-padX, -pxH - padY * 0.5, tw + padX * 2, pxH + padY * 1.4);
+        ctx.setLineDash([]);
+
+        // Crisp halo for readability over dense CAD geometry / satellite tiles
+        ctx.strokeStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.92)' : 'rgba(9, 13, 22, 0.9)';
+        ctx.lineWidth = Math.max(2, Math.min(4.2, pxH * 0.18)) / Math.max(effX, 0.25);
+        ctx.lineJoin = 'round';
+        ctx.strokeText(liveHspPlan.jewonDisplay, 0, 0);
         ctx.fillStyle = previewTextColor;
-        ctx.fillText(livePlan.jewonDisplay, 0, 0);
+        ctx.fillText(liveHspPlan.jewonDisplay, 0, 0);
         ctx.restore();
       }
 

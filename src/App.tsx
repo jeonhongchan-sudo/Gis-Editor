@@ -50,7 +50,8 @@ import {
   computeEjSectionPlan,
   computeEjTargetLength,
   loadEjSettings,
-  saveEjSettings
+  saveEjSettings,
+  snapEjCardinalAngleRad
 } from './utils/ejOperations';
 import {
   HSP_LAYER_NAME,
@@ -1869,10 +1870,7 @@ export default function App() {
 
     if (ejWorkflow.step === 'sectionDir') {
       if (!ejWorkflow.secPt) return;
-      const secAngRad =
-        Math.hypot(world.x - ejWorkflow.secPt.x, world.y - ejWorkflow.secPt.y) > 1e-6
-          ? Math.atan2(world.y - ejWorkflow.secPt.y, world.x - ejWorkflow.secPt.x)
-          : 0;
+      const secAngRad = snapEjCardinalAngleRad(ejWorkflow.secPt, world);
       const secPlan = computeEjSectionPlan(ejWorkflow.secPt, ejWorkflow.settings.grid, secAngRad);
       void commitEjEntities(ejWorkflow, secPlan);
     }
