@@ -6,6 +6,10 @@
 import React, { useMemo, useState } from 'react';
 import { Droplets, X } from 'lucide-react';
 import {
+  CAD_STYLE_QUICK_PRESETS,
+  getCadStylePreset
+} from '../utils/cadStylePresets';
+import {
   HSP_COLORS,
   HSP_LAYER_NAME,
   HSP_MATERIALS,
@@ -292,16 +296,47 @@ export const HspModal: React.FC<HspModalProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 block">
-                텍스트 스타일
-              </label>
-              <input
-                type="text"
-                value={txtSt}
-                onChange={e => setTxtSt(e.target.value)}
-                placeholder="ghs"
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
-              />
+              <div className="flex items-center justify-between gap-1">
+                <label className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                  텍스트 스타일
+                </label>
+                {(() => {
+                  const matched = getCadStylePreset(txtSt);
+                  if (!matched) return null;
+                  return (
+                    <span className="text-[9.5px] font-mono text-slate-400 truncate">
+                      {matched.fontFile}{matched.bigFontFile ? `+${matched.bigFontFile}` : ''}
+                    </span>
+                  );
+                })()}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={txtSt}
+                  onChange={e => setTxtSt(e.target.value)}
+                  placeholder="ghs"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
+                />
+                {CAD_STYLE_QUICK_PRESETS.map(p => {
+                  const active = txtSt.trim().toUpperCase() === p.name.toUpperCase();
+                  return (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() => setTxtSt(p.name)}
+                      title={p.description}
+                      className={`px-1.5 py-1.5 rounded-lg text-[10px] font-mono font-bold border transition shrink-0 ${
+                        active
+                          ? 'bg-cyan-600 text-white border-cyan-500'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-cyan-400'
+                      }`}
+                    >
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 

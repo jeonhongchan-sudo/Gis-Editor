@@ -31,6 +31,28 @@ export class CADDatabase extends Dexie {
       texts: '++id, projectId, layerId',
       attributeTemplates: '++id, name, createdAt'
     });
+    this.version(3).stores({
+      projects: '++id, name, createdAt, updatedAt',
+      layers: '++id, projectId, name',
+      points: '++id, projectId, layerId',
+      lines: '++id, projectId, layerId',
+      polylines: '++id, projectId, layerId',
+      polygons: '++id, projectId, layerId',
+      texts: '++id, projectId, layerId',
+      attributeTemplates: '++id, name, createdAt',
+      userFonts: '++id, key, fileName, kind, createdAt'
+    });
+    this.version(4).stores({
+      projects: '++id, name, createdAt, updatedAt',
+      layers: '++id, projectId, name',
+      points: '++id, projectId, layerId',
+      lines: '++id, projectId, layerId',
+      polylines: '++id, projectId, layerId',
+      polygons: '++id, projectId, layerId',
+      texts: '++id, projectId, layerId',
+      attributeTemplates: '++id, name, createdAt',
+      userFonts: null
+    });
   }
 }
 

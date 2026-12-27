@@ -133,9 +133,11 @@ export default function App() {
 
   const [labelFont, setLabelFont] = useState<LabelFontConfig>(() => loadLabelFontConfig());
   const [fontPanelOpen, setFontPanelOpen] = useState<boolean>(false);
-  useEffect(() => {
-    saveLabelFontConfig(labelFont);
-  }, [labelFont]);
+
+  const handleChangeLabelFont = useCallback((next: LabelFontConfig) => {
+    saveLabelFontConfig(next);
+    setLabelFont(next);
+  }, []);
 
   // On Mount: Load last project if exists
   useEffect(() => {
@@ -1843,7 +1845,8 @@ export default function App() {
         ejWorkflow.targetLength,
         ejWorkflow.pt1,
         ejWorkflow.pt2,
-        world
+        world,
+        dxfMeta
       );
       setEjWorkflow({
         ...ejWorkflow,
@@ -1873,7 +1876,7 @@ export default function App() {
       const secPlan = computeEjSectionPlan(ejWorkflow.secPt, ejWorkflow.settings.grid, secAngRad);
       void commitEjEntities(ejWorkflow, secPlan);
     }
-  }, [ejWorkflow, lines, polylines, commitEjEntities, appendCadCmdLog, showCadToast]);
+  }, [ejWorkflow, lines, polylines, dxfMeta, commitEjEntities, appendCadCmdLog, showCadToast]);
 
   const handleEjStepBack = useCallback(() => {
     if (!ejWorkflow) return;
@@ -1978,7 +1981,8 @@ export default function App() {
       wf.targetLength,
       wf.pt1,
       wf.pt2,
-      dirPt
+      dirPt,
+      dxfMeta
     );
 
     const built = buildHspEntities({
@@ -2033,7 +2037,7 @@ export default function App() {
     const doneMsg = `HSP 완료: ${built.mainText.text} [${HSP_LAYER_NAME}]`;
     appendCadCmdLog(doneMsg, 'ok');
     showCadToast(doneMsg);
-  }, [layers, lines, polylines, currentProjectId, pushHistory, appendCadCmdLog, showCadToast]);
+  }, [layers, lines, polylines, dxfMeta, currentProjectId, pushHistory, appendCadCmdLog, showCadToast]);
 
   const handleHspCanvasClick = useCallback((world: Point2D, hitEntityId: string | null) => {
     if (!hspWorkflow) return;
@@ -3870,7 +3874,7 @@ export default function App() {
           }}
           onCloseLayerPanel={() => setShowLayerPanel(false)}
           labelFont={labelFont}
-          onChangeLabelFont={setLabelFont}
+          onChangeLabelFont={handleChangeLabelFont}
           fontPanelOpen={fontPanelOpen}
           setFontPanelOpen={setFontPanelOpen}
           onOpenEj={handleOpenEj}

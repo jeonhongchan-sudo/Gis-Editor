@@ -6,6 +6,10 @@
 import React, { useMemo, useState } from 'react';
 import { Trash2, X, Zap, RotateCcw, Check } from 'lucide-react';
 import {
+  CAD_STYLE_QUICK_PRESETS,
+  getCadStylePreset
+} from '../utils/cadStylePresets';
+import {
   EJ_COLS,
   EJ_MATERIALS,
   EJ_QUICK_DIAS,
@@ -553,7 +557,7 @@ export const EjModal: React.FC<EjModalProps> = ({
                   className="w-18 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 whitespace-nowrap">
                   텍스트 스타일
                 </label>
@@ -564,6 +568,35 @@ export const EjModal: React.FC<EjModalProps> = ({
                   placeholder="ghs"
                   className="w-20 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                 />
+                <div className="flex items-center gap-1">
+                  {CAD_STYLE_QUICK_PRESETS.map(p => {
+                    const active = txtSt.trim().toUpperCase() === p.name.toUpperCase();
+                    return (
+                      <button
+                        key={p.name}
+                        type="button"
+                        onClick={() => setTxtSt(p.name)}
+                        title={p.description}
+                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold border transition ${
+                          active
+                            ? 'bg-amber-500 text-slate-950 border-amber-400'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-400'
+                        }`}
+                      >
+                        {p.name}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(() => {
+                  const matched = getCadStylePreset(txtSt);
+                  if (!matched) return null;
+                  return (
+                    <span className="text-[9.5px] font-mono text-slate-400">
+                      ({matched.fontFile}{matched.bigFontFile ? ` + ${matched.bigFontFile}` : ''})
+                    </span>
+                  );
+                })()}
               </div>
             </div>
             <span className="text-[10.5px] text-slate-500 dark:text-slate-400">

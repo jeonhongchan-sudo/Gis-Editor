@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CADLayer, CADLine, CADPolyline, CADText, Point2D } from '../types/cad';
+import { CADLayer, CADLine, CADPolyline, CADText, DxfDrawingMeta, Point2D } from '../types/cad';
+import { estimateCadTextWidthPx, resolveCadStyleMetrics } from './cadTextLayout';
 import { distance2D } from './geometry';
 
 export type EjMaterial = 'ELP' | 'PE' | 'SP' | 'HP' | 'PVC';
@@ -243,22 +244,15 @@ export function calcEjLayout(grid: EjGrid, mat: EjMaterial): EjLayoutResult {
   };
 }
 
-let ejMeasureCtx: CanvasRenderingContext2D | null = null;
-export function measureEjTextWidth(text: string, height: number): number {
+export function measureEjTextWidth(
+  text: string,
+  height: number,
+  widthFactor = 1,
+  isShx = true
+): number {
   const safeH = Math.max(0.05, height);
   if (!text) return 0;
-  if (!ejMeasureCtx && typeof document !== 'undefined') {
-    ejMeasureCtx = document.createElement('canvas').getContext('2d');
-  }
-  if (ejMeasureCtx) {
-    ejMeasureCtx.font = '400 100px system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif';
-    return ejMeasureCtx.measureText(text).width * (safeH / 100);
-  }
-  let approx = 0;
-  for (const ch of text) {
-    approx += ch.charCodeAt(0) > 127 ? 0.96 : 0.62;
-  }
-  return approx * safeH;
+  return estimateCadTextWidthPx(text, safeH, widthFactor, isShx);
 }
 
 export function computeEjTargetLength(entity: CADLine | CADPolyline): number {
@@ -298,7 +292,8 @@ export function computeEjLeaderAndText(
   targetLength: number,
   pt1: Point2D,
   pt2: Point2D,
-  dirPt: Point2D | null
+  dirPt: Point2D | null,
+  dxfMeta?: DxfDrawingMeta
 ): EjLeaderTextPlan {
   const angRad = snapEjCardinalAngleRad(pt2, dirPt);
   const angDeg = Math.round((angRad * 180) / Math.PI) % 360;
@@ -310,7 +305,13 @@ export function computeEjLeaderAndText(
   const rawHt = parseFloat(settings.txtHt);
   const tht = Number.isFinite(rawHt) && rawHt > 0 ? rawHt : 1.0;
 
-  const textWidth = measureEjTextWidth(mainDisplay, tht);
+  const styleInfo = resolveCadStyleMetrics(settings.txtSt || dxfMeta?.defaultTextStyle, dxfMeta);
+  const textWidth = measureEjTextWidth(
+    mainDisplay,
+    tht,
+    styleInfo.widthFactor,
+    styleInfo.isShxFont
+  );
 
   let xGap = tht * 0.65;
   if (
@@ -348,7 +349,12 @@ export function computeEjLeaderAndText(
   let subTxtPt: Point2D | null = null;
   if (layout.subPipe) {
     const prefix = `${settings.sulchi}/${settings.mat}/`;
-    const prefixWidth = measureEjTextWidth(prefix, tht);
+    const prefixWidth = measureEjTextWidth(
+      prefix,
+      tht,
+      styleInfo.widthFactor,
+      styleInfo.isShxFont
+    );
     const along = prefixWidth + tht * 0.25;
     const perp = tht * 1.5;
     subTxtPt = {

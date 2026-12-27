@@ -72,9 +72,12 @@ import {
   resolveBackdropColor
 } from '../utils/labelFont';
 import {
+  computeCadCanvasXScale,
+  getCadCapHeightScale,
   getCadTextBaselineSegment,
   getCadTextLocalBounds,
   hitTestCadTextWorld,
+  resolveCadStyleMetrics,
   resolveCadTextLayout
 } from '../utils/cadTextLayout';
 import {
@@ -581,6 +584,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     mD: number;
   };
 
+  const activeFontCssMemo = useMemo(() => getFontFamilyCss(labelFont.family), [labelFont.family]);
+
   const buildCachedCadMeta = (
     text: string,
     attrs: Record<string, string | number> | undefined,
@@ -591,14 +596,23 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   ): CachedCadTextMeta | null => {
     if (!text || !text.trim()) return null;
     const layout = resolveCadTextLayout(attrs, layer, meta, fallbackHeight, fallbackRotation);
-    const isSimple = layout.rotationDeg === 0 && layout.xScale === 1 && layout.obliqueDeg === 0;
+    const effXScale = computeCadCanvasXScale(
+      text,
+      activeFontCssMemo,
+      layout.xScale,
+      layout.isShxFont
+    );
+    const isSimple =
+      layout.rotationDeg === 0 &&
+      Math.abs(effXScale - 1) < 1e-3 &&
+      layout.obliqueDeg === 0;
     if (isSimple) {
       return {
         text,
         height: layout.height,
         textAlign: layout.textAlign,
         textBaseline: layout.textBaseline,
-        xScale: 1,
+        xScale: effXScale,
         isSimple: true,
         mA: 1,
         mB: 0,
@@ -610,8 +624,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
     const cos = Math.cos(theta);
     const sin = Math.sin(theta);
     const skewX = layout.obliqueDeg ? -Math.tan((layout.obliqueDeg * Math.PI) / 180) : 0;
-    const mA = cos * layout.xScale;
-    const mB = sin * layout.xScale;
+    const mA = cos * effXScale;
+    const mB = sin * effXScale;
     const mC = mA * skewX - sin;
     const mD = mB * skewX + cos;
     return {
@@ -619,7 +633,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       height: layout.height,
       textAlign: layout.textAlign,
       textBaseline: layout.textBaseline,
-      xScale: layout.xScale,
+      xScale: effXScale,
       isSimple: false,
       mA,
       mB,
@@ -637,7 +651,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       out[i] = buildCachedCadMeta(rawText, pt.attributes, layerLookup.get(pt.layerId), dxfMeta);
     }
     return out;
-  }, [viewMode, points, layerLookup, dxfMeta]);
+  }, [viewMode, points, layerLookup, dxfMeta, activeFontCssMemo]);
 
   const textCadMetaCache = useMemo<(CachedCadTextMeta | null)[] | null>(() => {
     if (viewMode !== 'cad') return null;
@@ -647,7 +661,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       out[i] = buildCachedCadMeta(txt.text, txt.attributes, layerLookup.get(txt.layerId), dxfMeta, txt.height, txt.rotation);
     }
     return out;
-  }, [viewMode, texts, layerLookup, dxfMeta]);
+  }, [viewMode, texts, layerLookup, dxfMeta, activeFontCssMemo]);
 
   // Coordinate transforms
   const worldToScreen = useCallback((world: Point2D, width: number, height: number) => {
@@ -2613,6 +2627,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       const defaultFill = isLightBackdrop ? '#0f172a' : '#f8fafc';
       const selectedFill = isLightBackdrop ? '#d97706' : '#fbbf24';
 
+      const capHeightScale = getCadCapHeightScale(activeFontCss);
+
       const drawCadCachedText = (
         sx: number,
         sy: number,
@@ -2621,7 +2637,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         fillColor: string,
         isSelected: boolean
       ) => {
-        const fontSpec = `400 ${pxHeight}px ${activeFontCss}`;
+        const fontSpec = `400 ${pxHeight * capHeightScale}px ${activeFontCss}`;
         if (fontSpec !== lastFont) {
           ctx.font = fontSpec;
           lastFont = fontSpec;
@@ -4379,7 +4395,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
               ejWorkflow.targetLength,
               ejWorkflow.pt1,
               ejWorkflow.pt2,
-              effectivePreviewCursor
+              effectivePreviewCursor,
+              dxfMeta
             )
           : null);
 
@@ -4417,13 +4434,26 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
+        const previewStyle = resolveCadStyleMetrics(
+          ejWorkflow.settings.txtSt || dxfMeta?.defaultTextStyle,
+          dxfMeta
+        );
+        const capScale = getCadCapHeightScale(activeFontCss);
+
         const drawEjPreviewText = (pos: Point2D, str: string) => {
           const sp = getScreen(pos);
           const pxH = Math.max(4, liveLeader.tht * view.zoom);
+          const effX = computeCadCanvasXScale(
+            str,
+            activeFontCss,
+            previewStyle.widthFactor,
+            previewStyle.isShxFont
+          );
           ctx.save();
           ctx.translate(sp.x, sp.y);
           if (liveLeader.textRotDeg) ctx.rotate((-liveLeader.textRotDeg * Math.PI) / 180);
-          ctx.font = `400 ${pxH}px ${activeFontCss}`;
+          if (Math.abs(effX - 1) >= 1e-3) ctx.scale(effX, 1);
+          ctx.font = `400 ${pxH * capScale}px ${activeFontCss}`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'alphabetic';
           ctx.fillStyle = '#fbbf24';
@@ -4605,7 +4635,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
           hspWorkflow.targetLength,
           hspWorkflow.pt1,
           hspWorkflow.pt2,
-          effectivePreviewCursor
+          effectivePreviewCursor,
+          dxfMeta
         );
         const sp1 = getScreen(livePlan.pt1);
         const sp2 = getScreen(livePlan.pt2);
@@ -4621,12 +4652,24 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
+        const previewStyle = resolveCadStyleMetrics(
+          hspWorkflow.settings.txtSt || dxfMeta?.defaultTextStyle,
+          dxfMeta
+        );
+        const capScale = getCadCapHeightScale(activeFontCss);
+        const effX = computeCadCanvasXScale(
+          livePlan.jewonDisplay,
+          activeFontCss,
+          previewStyle.widthFactor,
+          previewStyle.isShxFont
+        );
         const spTxt = getScreen(livePlan.txtPt);
         const pxH = Math.max(4, livePlan.tht * view.zoom);
         ctx.save();
         ctx.translate(spTxt.x, spTxt.y);
         if (livePlan.textRotDeg) ctx.rotate((-livePlan.textRotDeg * Math.PI) / 180);
-        ctx.font = `400 ${pxH}px ${activeFontCss}`;
+        if (Math.abs(effX - 1) >= 1e-3) ctx.scale(effX, 1);
+        ctx.font = `400 ${pxH * capScale}px ${activeFontCss}`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
         ctx.fillStyle = previewTextColor;

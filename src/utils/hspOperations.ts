@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CADLayer, CADLine, CADPolyline, CADText, Point2D } from '../types/cad';
+import { CADLayer, CADLine, CADPolyline, CADText, DxfDrawingMeta, Point2D } from '../types/cad';
+import { resolveCadStyleMetrics } from './cadTextLayout';
 import {
   computeEjTargetLength,
   measureEjTextWidth,
@@ -231,7 +232,8 @@ export function computeHspLeaderAndText(
   targetLength: number,
   pt1: Point2D,
   pt2: Point2D,
-  dirPt: Point2D | null
+  dirPt: Point2D | null,
+  dxfMeta?: DxfDrawingMeta
 ): HspLeaderTextPlan {
   const angRad = snapEjCardinalAngleRad(pt2, dirPt);
   const angDeg = Math.round((angRad * 180) / Math.PI) % 360;
@@ -243,7 +245,13 @@ export function computeHspLeaderAndText(
   const rawHt = parseFloat(settings.txtHt);
   const tht = Number.isFinite(rawHt) && rawHt > 0 ? rawHt : 1.0;
 
-  const textWidth = measureEjTextWidth(jewonDisplay, tht);
+  const styleInfo = resolveCadStyleMetrics(settings.txtSt || dxfMeta?.defaultTextStyle, dxfMeta);
+  const textWidth = measureEjTextWidth(
+    jewonDisplay,
+    tht,
+    styleInfo.widthFactor,
+    styleInfo.isShxFont
+  );
 
   let xGap = tht * 0.65;
   if (

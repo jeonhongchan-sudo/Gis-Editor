@@ -84,18 +84,39 @@ function resolveEntityColorHex(colorIndex: unknown, colorValue: unknown): string
 }
 
 /**
+ * Decodes AutoCAD DXF Unicode escapes (\U+XXXX) and control codes (%%c, %%d, %%p, %%u, %%o).
+ */
+function decodeDxfSpecialText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\\U\+([0-9A-Fa-f]{4})/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      if (code === 0x2205 || code === 0x2300 || code === 0x00d8) return 'Ø';
+      if (code === 0x00f8) return 'ø';
+      return Number.isFinite(code) && code >= 32 ? String.fromCharCode(code) : '';
+    })
+    .replace(/%%c/gi, 'Ø')
+    .replace(/%%d/gi, '°')
+    .replace(/%%p/gi, '±')
+    .replace(/%%[uo]/gi, '')
+    .replace(/%%%/g, '%')
+    .trim();
+}
+
+/**
  * Strips AutoCAD MTEXT inline formatting blocks like {\fGulim|b0|i0;TEXT} and converts \P to spaces
  * while keeping clean readable label text.
  */
 function cleanMtextContent(raw: string): string {
   if (!raw) return '';
-  return raw
+  const cleaned = raw
     .replace(/\\P/gi, ' ')
     .replace(/\\[fFhHwWcCaAqQtTlLoOpP][^;]*;/g, '')
     .replace(/\\[\\{}~]/g, m => (m === '\\~' ? ' ' : m.slice(1)))
     .replace(/[{}]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+  return decodeDxfSpecialText(cleaned);
 }
 
 /**
@@ -670,7 +691,7 @@ export function parseDxfBuffer(
           const tPos = getEntityPos(ent);
           updateBounds(tPos);
           const rawTextStr = String(ent.text || ent.textString || '');
-          const textContent = ent.type === 'MTEXT' ? cleanMtextContent(rawTextStr) : rawTextStr.trim();
+          const textContent = ent.type === 'MTEXT' ? cleanMtextContent(rawTextStr) : decodeDxfSpecialText(rawTextStr);
           if (!textContent) break;
 
           const matchedStyle = rawMeta?.styleName
@@ -926,7 +947,7 @@ export function parseDxfBuffer(
             type: 'TEXT',
             ...common,
             center: { x: Number(pos.x ?? 0), y: Number(pos.y ?? 0) },
-            text: String(be.text || be.textString || '').trim(),
+            text: decodeDxfSpecialText(String(be.text || be.textString || '')),
             height: Number(be.textHeight ?? be.height ?? 1) || 1,
             rotation: typeof be.rotation === 'number' ? normalizeDegrees(be.rotation) : 0
           });

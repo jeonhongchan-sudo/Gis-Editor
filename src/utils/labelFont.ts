@@ -103,7 +103,6 @@ function isNearWhiteColor(raw: string): boolean {
       b = parseInt(hex.slice(4, 6), 16);
     }
     if (r >= 0 && g >= 0 && b >= 0) {
-      // Check all channels high (avoids inverting pure yellow #ffff00, cyan #00ffff, lime #00ff00)
       result = Math.min(r, g, b) >= 200;
     }
   } else if (key.startsWith('rgb')) {
