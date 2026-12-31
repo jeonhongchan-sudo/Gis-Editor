@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { Trash2, X, Zap, RotateCcw, Check } from 'lucide-react';
+import { Trash2, X, Zap, RotateCcw, Check, Calculator } from 'lucide-react';
 import {
   CAD_STYLE_QUICK_PRESETS,
   getCadStylePreset
@@ -19,12 +19,14 @@ import {
   EjSettings,
   calcEjLayout,
   computeEjSectionPlan,
+  formatEjDepth,
   makeEmptyEjGrid
 } from '../utils/ejOperations';
 
 interface EjModalProps {
   initialSettings: EjSettings;
   hasPreselectedLinear: boolean;
+  onRequestDepthCalc?: (draftSettings: EjSettings) => void;
   onConfirm: (settings: EjSettings, layout: EjLayoutResult) => void;
   onClose: () => void;
 }
@@ -35,6 +37,7 @@ const QUICK_GAPS = [0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 1.5, 2.0];
 export const EjModal: React.FC<EjModalProps> = ({
   initialSettings,
   hasPreselectedLinear,
+  onRequestDepthCalc,
   onConfirm,
   onClose
 }) => {
@@ -120,16 +123,22 @@ export const EjModal: React.FC<EjModalProps> = ({
     setEditing(null);
   };
 
+  const buildDraftSettings = (): EjSettings => ({
+    sulchi: sulchi.trim() || String(new Date().getFullYear()),
+    mat,
+    simdo: simdo.trim(),
+    txtHt: txtHt.trim() || '1.0',
+    txtSt: txtSt.trim(),
+    grid
+  });
+
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (layout.totW <= 0) return;
+    const draft = buildDraftSettings();
     const settings: EjSettings = {
-      sulchi: sulchi.trim() || String(new Date().getFullYear()),
-      mat,
-      simdo: simdo.trim(),
-      txtHt: txtHt.trim() || '1.0',
-      txtSt: txtSt.trim(),
-      grid
+      ...draft,
+      simdo: formatEjDepth(draft.simdo)
     };
     onConfirm(settings, layout);
   };
@@ -212,14 +221,27 @@ export const EjModal: React.FC<EjModalProps> = ({
               <label className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 block">
                 심도 (m)
               </label>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={simdo}
-                onChange={e => setSimdo(e.target.value)}
-                placeholder="예: 0.7"
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
-              />
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={simdo}
+                  onChange={e => setSimdo(e.target.value)}
+                  placeholder="예: 0.7"
+                  className="w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                />
+                {onRequestDepthCalc && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestDepthCalc(buildDraftSettings())}
+                    title="도면의 심도 텍스트를 선택하여 산술평균 계산"
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-bold transition shadow-sm"
+                  >
+                    <Calculator className="w-3 h-3" />
+                    심도계산
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

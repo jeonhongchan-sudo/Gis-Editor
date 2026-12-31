@@ -208,6 +208,7 @@ interface CADCanvasProps {
   onEjCanvasClick?: (world: Point2D, hitEntityId: string | null) => void;
   hspWorkflow?: HspCanvasWorkflowState | null;
   onHspCanvasClick?: (world: Point2D, hitEntityId: string | null) => void;
+  pickTextOnly?: boolean;
 }
 
 export const CADCanvas: React.FC<CADCanvasProps> = ({
@@ -258,7 +259,8 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   ejWorkflow = null,
   onEjCanvasClick,
   hspWorkflow = null,
-  onHspCanvasClick
+  onHspCanvasClick,
+  pickTextOnly = false
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1249,18 +1251,50 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
   };
 
   const findSingleHitEntityId = useCallback((targetWorld: Point2D, hitRadius: number): string | null => {
-    for (const pt of points) {
+    const matchPointHit = (pt: CADPoint): boolean => {
       const l = layerMap.current.get(pt.layerId);
-      if (l?.visible === false) continue;
-      if (distance2D(targetWorld, pt) < hitRadius) return pt.id;
+      if (l?.visible === false) return false;
+      const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
+      if (pickTextOnly && !labelText.trim()) return false;
+      if (distance2D(targetWorld, pt) < hitRadius) return true;
+      if (!labelText.trim()) return false;
       if (viewMode === 'cad') {
-        const labelText = String(pt.attributes?.TEXTSTRING ?? pt.name ?? '');
-        if (labelText.trim()) {
-          const layout = resolveCadTextLayout(pt.attributes, l, dxfMeta);
-          if (hitTestCadTextWorld(targetWorld, pt, labelText, layout, view.zoom, 5)) {
-            return pt.id;
-          }
+        const layout = resolveCadTextLayout(pt.attributes, l, dxfMeta);
+        if (hitTestCadTextWorld(targetWorld, pt, labelText, layout, view.zoom, 5)) {
+          return true;
         }
+      } else if (pickTextOnly) {
+        const rawPtH = Number(
+          pt.attributes?.TEXTHEIGHT ?? pt.attributes?.textheight ?? pt.attributes?.HEIGHT ?? pt.attributes?.height
+        );
+        const renderPxHeight = Math.max(
+          9.5,
+          Number.isFinite(rawPtH) && rawPtH > 0 ? rawPtH * view.zoom : labelFont.sizePx
+        );
+        let estWidthPx = 0;
+        for (const ch of labelText) {
+          estWidthPx += /[\u3131-\uD79D\u4E00-\u9FFF\u3040-\u30FF]/.test(ch)
+            ? renderPxHeight * 0.95
+            : renderPxHeight * 0.62;
+        }
+        estWidthPx = Math.max(14, estWidthPx);
+        const rawPtRot = Number(pt.attributes?.ROTATION ?? pt.attributes?.rotation ?? 0);
+        const rotDeg = Number.isFinite(rawPtRot) ? rawPtRot : 0;
+        const rad = (-rotDeg * Math.PI) / 180;
+        const dxPx = (targetWorld.x - pt.x) * view.zoom;
+        const dyPx = -(targetWorld.y - pt.y) * view.zoom;
+        const lx = dxPx * Math.cos(rad) + dyPx * Math.sin(rad);
+        const ly = -dxPx * Math.sin(rad) + dyPx * Math.cos(rad);
+        if (lx >= -10 && lx <= estWidthPx + 14 && ly >= -renderPxHeight - 10 && ly <= 10) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (!pickTextOnly) {
+      for (const pt of points) {
+        if (matchPointHit(pt)) return pt.id;
       }
     }
     for (const txt of texts) {
@@ -1292,6 +1326,12 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       if (lx >= -6 && lx <= estWidthPx + 10 && ly >= -renderPxHeight - 6 && ly <= 6) {
         return txt.id;
       }
+    }
+    if (pickTextOnly) {
+      for (const pt of points) {
+        if (matchPointHit(pt)) return pt.id;
+      }
+      return null;
     }
 
     // Check shape center nodes (circles, rectangles, ellipses, arcs, closed polygons)
@@ -1401,7 +1441,7 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
       }
     }
     return null;
-  }, [points, texts, polylines, lines, polygons, viewMode, view.zoom, dxfMeta]);
+  }, [points, texts, polylines, lines, polygons, viewMode, view.zoom, dxfMeta, pickTextOnly, labelFont.sizePx]);
 
   // Pointer Up Handler - Commits points or selections safely without breaking on pan/zoom
   const handlePointerUp = (e?: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1494,33 +1534,34 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
         points.forEach(p => {
           const l = layerMap.current.get(p.layerId);
           if (l?.visible === false) return;
+          const labelText = String(p.attributes?.TEXTSTRING ?? p.name ?? '');
+          if (pickTextOnly && !labelText.trim()) return;
           if (isPointInBox(p, box)) {
             foundIds.push(p.id);
             return;
           }
-          if (viewMode === 'cad') {
-            const labelText = String(p.attributes?.TEXTSTRING ?? p.name ?? '');
-            if (labelText.trim()) {
-              const layout = resolveCadTextLayout(p.attributes, l, dxfMeta);
-              const seg = getCadTextBaselineSegment(p, labelText, layout, view.zoom);
-              if (isLineInOrIntersectBox(seg.start, seg.end, box)) {
-                foundIds.push(p.id);
-              }
+          if (viewMode === 'cad' && labelText.trim()) {
+            const layout = resolveCadTextLayout(p.attributes, l, dxfMeta);
+            const seg = getCadTextBaselineSegment(p, labelText, layout, view.zoom);
+            if (isLineInOrIntersectBox(seg.start, seg.end, box)) {
+              foundIds.push(p.id);
             }
           }
         });
-        lines.forEach(l => {
-          const lay = layerMap.current.get(l.layerId);
-          if (lay?.visible !== false && isLineInOrIntersectBox(l.start, l.end, box)) foundIds.push(l.id);
-        });
-        polylines.forEach(pl => {
-          const lay = layerMap.current.get(pl.layerId);
-          if (lay?.visible !== false && isPolylineInOrIntersectBox(pl.points, box, pl.isClosed)) foundIds.push(pl.id);
-        });
-        polygons.forEach(pg => {
-          const lay = layerMap.current.get(pg.layerId);
-          if (lay?.visible !== false && isPolylineInOrIntersectBox(pg.points, box)) foundIds.push(pg.id);
-        });
+        if (!pickTextOnly) {
+          lines.forEach(l => {
+            const lay = layerMap.current.get(l.layerId);
+            if (lay?.visible !== false && isLineInOrIntersectBox(l.start, l.end, box)) foundIds.push(l.id);
+          });
+          polylines.forEach(pl => {
+            const lay = layerMap.current.get(pl.layerId);
+            if (lay?.visible !== false && isPolylineInOrIntersectBox(pl.points, box, pl.isClosed)) foundIds.push(pl.id);
+          });
+          polygons.forEach(pg => {
+            const lay = layerMap.current.get(pg.layerId);
+            if (lay?.visible !== false && isPolylineInOrIntersectBox(pg.points, box)) foundIds.push(pg.id);
+          });
+        }
         texts.forEach(t => {
           const lay = layerMap.current.get(t.layerId);
           if (lay?.visible === false) return;
@@ -4577,6 +4618,20 @@ export const CADCanvas: React.FC<CADCanvasProps> = ({
               ctx.fill();
             }
             ctx.stroke();
+          }
+
+          if (ejWorkflow.pt1) {
+            const near = findNearestCorner(ejWorkflow.pt1, previewSec.corners);
+            const sp1 = getScreen(ejWorkflow.pt1);
+            const spN = getScreen(near);
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(sp1.x, sp1.y);
+            ctx.lineTo(spN.x, spN.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
           }
         }
       }

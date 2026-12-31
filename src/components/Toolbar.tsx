@@ -103,6 +103,7 @@ interface ToolbarProps {
   onToggleLayerPanel: () => void;
   onCloseLayerPanel?: () => void;
   onOpenEj?: () => void;
+  onOpenEjj?: () => void;
   onOpenHsp?: () => void;
   labelFont: LabelFontConfig;
   onChangeLabelFont: (next: LabelFontConfig) => void;
@@ -127,6 +128,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onToggleLayerPanel,
   onCloseLayerPanel,
   onOpenEj,
+  onOpenEjj,
   onOpenHsp,
   labelFont,
   onChangeLabelFont,
@@ -328,7 +330,23 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       variant: 'amber',
       isTool: 'join',
       onSelect: () => selectSubTool('join')
-    }
+    },
+    ...(onOpenEjj
+      ? [
+          {
+            id: 'ejj',
+            label: '연장변경',
+            title: 'EJ 연장 표기 일괄 변경 (정수/소수점 1자리) · EJJ',
+            icon: <Zap className="w-4 h-4 shrink-0" />,
+            variant: 'sky' as AccentVariant,
+            onSelect: () => {
+              setOpenMenu(null);
+              setFontPanelOpen(false);
+              onOpenEjj();
+            }
+          }
+        ]
+      : [])
   ];
 
   const coordTools: SubToolDef[] = [

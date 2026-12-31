@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, RotateCw, TextCursorInput, Zap, Droplets, ArrowLeft } from 'lucide-react';
+import { Trash2, Ruler, X, Check, Layers, CheckSquare, Database, Unlink, Scissors, ArrowUpRight, Link2, Square, Circle, Lock, Move, RotateCw, TextCursorInput, Zap, Droplets, ArrowLeft, Calculator } from 'lucide-react';
 import { distance2D } from './utils/geometry';
 import { CADGeometryMutation, OffsetTargetHit, computeSelectionCenter, createCirclePolyline, createEllipseByDimensions, createLeaderPolyline, createRectangleByDimensions, joinLinearEntities, moveEntitiesByDelta, rotateEntitiesAroundBase } from './utils/cadOperations';
 import { forceRefreshAppFromServer } from './utils/pwaRefresh';
@@ -45,10 +45,12 @@ import {
   EjLayoutResult,
   EjSectionPlan,
   EjSettings,
+  applyEjjPrecisionBatch,
   buildEjEntities,
   computeEjLeaderAndText,
   computeEjSectionPlan,
   computeEjTargetLength,
+  computeSelectedDepthAverage,
   loadEjSettings,
   saveEjSettings,
   snapEjCardinalAngleRad
@@ -377,6 +379,17 @@ export default function App() {
   const [ejModalOpen, setEjModalOpen] = useState(false);
   const [ejSettings, setEjSettings] = useState<EjSettings>(() => loadEjSettings());
   const [ejWorkflow, setEjWorkflow] = useState<EjCanvasWorkflowState | null>(null);
+  const [ejDepthCalcActive, setEjDepthCalcActive] = useState(false);
+  const ejDepthCalcPrevSelectionRef = useRef<string[]>([]);
+  const finishEjDepthCalcRef = useRef<(() => void) | null>(null);
+  const [ejjWorkflow, setEjjWorkflow] = useState<{
+    step: 'selectText' | 'choosePrecision';
+    textId: string | null;
+    layerId: string | null;
+    layerName: string;
+    sampleText: string;
+  } | null>(null);
+  const applyEjjPrecisionRef = useRef<((precision: 0 | 1) => Promise<void>) | null>(null);
   const commitEjEntitiesRef = useRef<((wf: EjCanvasWorkflowState, secPlan: EjSectionPlan | null) => Promise<void>) | null>(null);
   const [hspModalOpen, setHspModalOpen] = useState(false);
   const [hspSettings, setHspSettings] = useState<HspSettings>(() => loadHspSettings());
@@ -546,6 +559,18 @@ export default function App() {
         setPendingTextPlacement(null);
         setPendingTextValue('');
         setSelectedEntityIds([]);
+        if (ejDepthCalcActive) {
+          setEjDepthCalcActive(false);
+          setMultiSelectMode(prevMultiSelectRef.current);
+          setSelectedEntityIds(ejDepthCalcPrevSelectionRef.current);
+          setEjModalOpen(true);
+          appendCadCmdLog('EJ 심도계산 취소', 'info');
+          return;
+        }
+        if (ejjWorkflow) {
+          setEjjWorkflow(null);
+          appendCadCmdLog('EJJ 취소', 'info');
+        }
         if (ejWorkflow) {
           setEjWorkflow(null);
           appendCadCmdLog('EJ 취소', 'info');
@@ -561,6 +586,16 @@ export default function App() {
         }
         setLlpResult(null);
       } else if (e.key === 'Enter') {
+        if (ejDepthCalcActive) {
+          e.preventDefault();
+          finishEjDepthCalcRef.current?.();
+          return;
+        }
+        if (ejjWorkflow?.step === 'choosePrecision') {
+          e.preventDefault();
+          void applyEjjPrecisionRef.current?.(1);
+          return;
+        }
         if (ejWorkflow) {
           if (ejWorkflow.step === 'sectionBase') {
             e.preventDefault();
@@ -628,7 +663,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec, viewMode, showCadToast, appendCadCmdLog, pendingLispCmd, rotateAngleInput, rotateInPlace, ejWorkflow, ejModalOpen, hspWorkflow, hspModalOpen]);
+  }, [handleUndo, handleRedo, handleZoomExtents, selectedEntityIds, activePoints, points, lines, polylines, polygons, texts, tool, rectDimSpec, circleDimSpec, ellipseDimSpec, viewMode, showCadToast, appendCadCmdLog, pendingLispCmd, rotateAngleInput, rotateInPlace, ejWorkflow, ejModalOpen, ejDepthCalcActive, ejjWorkflow, hspWorkflow, hspModalOpen]);
 
   const saveEntityToDb = async (type: 'points'|'lines'|'polylines'|'polygons'|'texts', data: any) => {
     try {
@@ -794,6 +829,13 @@ export default function App() {
     if (ejWorkflow && nextTool !== 'select') {
       setEjWorkflow(null);
     }
+    if (ejDepthCalcActive && nextTool !== 'select') {
+      setEjDepthCalcActive(false);
+      setMultiSelectMode(prevMultiSelectRef.current);
+    }
+    if (ejjWorkflow && nextTool !== 'select') {
+      setEjjWorkflow(null);
+    }
     if (hspWorkflow && nextTool !== 'select') {
       setHspWorkflow(null);
     }
@@ -806,7 +848,7 @@ export default function App() {
       setSelectedEntityIds(prev => prev.filter(id => validLineIds.has(id)));
     }
     setTool(nextTool);
-  }, [lines, polylines, pendingLispCmd, ejWorkflow, hspWorkflow]);
+  }, [lines, polylines, pendingLispCmd, ejWorkflow, ejDepthCalcActive, ejjWorkflow, hspWorkflow]);
 
   const handleCreateRectangleByDimension = async () => {
     const w = parseFloat(rectWidthInput);
@@ -1644,10 +1686,209 @@ export default function App() {
       setMultiSelectMode(prevMultiSelectRef.current);
     }
     setEjWorkflow(null);
+    setEjDepthCalcActive(false);
+    setEjjWorkflow(null);
     setHspWorkflow(null);
     setHspModalOpen(false);
+    setEjSettings(prev => ({ ...prev, simdo: '' }));
     setEjModalOpen(true);
   }, [pendingLispCmd]);
+
+  const ejDepthCalcPreview = useMemo(() => {
+    if (!ejDepthCalcActive) return { count: 0, values: [], averageStr: '' };
+    return computeSelectedDepthAverage(selectedEntityIds, texts, points);
+  }, [ejDepthCalcActive, selectedEntityIds, texts, points]);
+
+  const handleRequestEjDepthCalc = useCallback((draftSettings: EjSettings) => {
+    setEjSettings(draftSettings);
+    ejDepthCalcPrevSelectionRef.current = selectedEntityIds;
+    prevMultiSelectRef.current = multiSelectMode;
+    setEjModalOpen(false);
+    setEjDepthCalcActive(true);
+    setTool('select');
+    setMultiSelectMode(true);
+    setSelectedEntityIds([]);
+    const msg = 'EJ 심도계산: 심도 문자(TEXT)를 클릭 또는 영역 선택 후 평균 적용(Enter)을 누르세요.';
+    appendCadCmdLog(msg, 'info');
+    showCadToast(msg);
+  }, [selectedEntityIds, multiSelectMode, appendCadCmdLog, showCadToast]);
+
+  const handleFinishEjDepthCalc = useCallback(() => {
+    if (!ejDepthCalcActive) return;
+    const result = computeSelectedDepthAverage(selectedEntityIds, texts, points);
+    if (result.count > 0) {
+      setEjSettings(prev => ({ ...prev, simdo: result.averageStr }));
+      const msg = `[EJ] 평균 심도 계산값: ${result.averageStr}m (${result.count}개)`;
+      appendCadCmdLog(msg, 'ok');
+      showCadToast(msg);
+    } else {
+      const msg = '[EJ] 선택된 텍스트 중 유효한 심도값이 없습니다.';
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+    }
+    setEjDepthCalcActive(false);
+    setMultiSelectMode(prevMultiSelectRef.current);
+    setSelectedEntityIds(ejDepthCalcPrevSelectionRef.current);
+    setEjModalOpen(true);
+  }, [ejDepthCalcActive, selectedEntityIds, texts, points, appendCadCmdLog, showCadToast]);
+
+  finishEjDepthCalcRef.current = handleFinishEjDepthCalc;
+
+  const handleCancelEjDepthCalc = useCallback(() => {
+    if (!ejDepthCalcActive) return;
+    setEjDepthCalcActive(false);
+    setMultiSelectMode(prevMultiSelectRef.current);
+    setSelectedEntityIds(ejDepthCalcPrevSelectionRef.current);
+    setEjModalOpen(true);
+    appendCadCmdLog('EJ 심도계산 취소', 'info');
+  }, [ejDepthCalcActive, appendCadCmdLog]);
+
+  const handleOpenEjj = useCallback(() => {
+    setLlpResult(null);
+    if (pendingLispCmd !== null) {
+      setPendingLispCmd(null);
+      setMultiSelectMode(prevMultiSelectRef.current);
+    }
+    setEjWorkflow(null);
+    setEjDepthCalcActive(false);
+    setEjModalOpen(false);
+    setHspWorkflow(null);
+    setHspModalOpen(false);
+
+    if (selectedEntityIds.length === 1) {
+      const targetId = selectedEntityIds[0];
+      const preText = texts.find(t => t.id === targetId);
+      const prePt = preText ? undefined : points.find(p => p.id === targetId);
+      const preStr = preText ? preText.text : prePt ? String(prePt.attributes?.TEXTSTRING ?? prePt.name ?? '') : '';
+      const preLayerId = preText ? preText.layerId : prePt?.layerId || '';
+      if (preStr.includes('/L') && preLayerId) {
+        const layerName = layers.find(l => l.id === preLayerId)?.name || '';
+        setEjjWorkflow({
+          step: 'choosePrecision',
+          textId: targetId,
+          layerId: preLayerId,
+          layerName,
+          sampleText: preStr
+        });
+        const msg = `EJJ: [${layerName || '선택 레이어'}] 연장 표시 형식을 선택하세요 (기본: 소수점 1자리 / Enter)`;
+        appendCadCmdLog(msg, 'info');
+        showCadToast(msg);
+        return;
+      }
+    }
+
+    setEjjWorkflow({
+      step: 'selectText',
+      textId: null,
+      layerId: null,
+      layerName: '',
+      sampleText: ''
+    });
+    setTool('select');
+    setMultiSelectMode(false);
+    setSelectedEntityIds([]);
+    const msg = 'EJJ: 연장값(/L)이 포함된 제원 문자열(TEXT)을 클릭하세요.';
+    appendCadCmdLog(msg, 'info');
+    showCadToast(msg);
+  }, [pendingLispCmd, selectedEntityIds, texts, points, layers, appendCadCmdLog, showCadToast]);
+
+  useEffect(() => {
+    if (!ejjWorkflow || ejjWorkflow.step !== 'selectText') return;
+    if (selectedEntityIds.length === 0) return;
+    const pickedId = selectedEntityIds[0];
+    const txt = texts.find(t => t.id === pickedId);
+    const pt = txt ? undefined : points.find(p => p.id === pickedId);
+    const str = txt ? txt.text : pt ? String(pt.attributes?.TEXTSTRING ?? pt.name ?? '') : '';
+    const pickedLayerId = txt ? txt.layerId : pt?.layerId || '';
+    if (!str.includes('/L') || !pickedLayerId) {
+      setSelectedEntityIds([]);
+      showCadToast('EJJ: 연장값(/L)이 포함된 문자(TEXT)를 클릭하세요.');
+      return;
+    }
+    const layerName = layers.find(l => l.id === pickedLayerId)?.name || '';
+    setEjjWorkflow({
+      step: 'choosePrecision',
+      textId: pickedId,
+      layerId: pickedLayerId,
+      layerName,
+      sampleText: str
+    });
+    const msg = `EJJ: [${layerName || '선택 레이어'}] 연장 표시 형식 선택 (소수점 1자리 / 정수)`;
+    appendCadCmdLog(msg, 'info');
+    showCadToast(msg);
+  }, [ejjWorkflow, selectedEntityIds, texts, points, layers, appendCadCmdLog, showCadToast]);
+
+  const handleApplyEjjPrecision = useCallback(async (precision: 0 | 1) => {
+    if (!ejjWorkflow || !ejjWorkflow.textId) return;
+    const result = applyEjjPrecisionBatch({
+      selectedTextId: ejjWorkflow.textId,
+      precision,
+      texts,
+      points,
+      lines,
+      polylines,
+      layers,
+      dxfMeta
+    });
+
+    setEjjWorkflow(null);
+    setSelectedEntityIds([]);
+
+    if (result.changedTextCount === 0) {
+      const msg = 'EJJ: 변경할 연장(/L) 문자열이 없거나 이미 동일한 형식입니다.';
+      appendCadCmdLog(msg, 'info');
+      showCadToast(msg);
+      return;
+    }
+
+    const txtMap = new Map(result.updatedTexts.map(t => [t.id, t]));
+    const ptMap = new Map(result.updatedPoints.map(p => [p.id, p]));
+    const lnMap = new Map(result.updatedLines.map(l => [l.id, l]));
+    const plMap = new Map(result.updatedPolylines.map(p => [p.id, p]));
+
+    if (txtMap.size > 0) {
+      setTexts(prev => prev.map(t => txtMap.get(t.id) || t));
+    }
+    if (ptMap.size > 0) {
+      setPoints(prev => prev.map(p => ptMap.get(p.id) || p));
+    }
+    if (lnMap.size > 0) {
+      setLines(prev => prev.map(l => lnMap.get(l.id) || l));
+    }
+    if (plMap.size > 0) {
+      setPolylines(prev => prev.map(p => plMap.get(p.id) || p));
+    }
+
+    if (currentProjectId !== null) {
+      try {
+        await Promise.all([
+          result.updatedTexts.length > 0
+            ? db.texts.bulkPut(result.updatedTexts.map(t => ({ ...t, projectId: currentProjectId })))
+            : Promise.resolve(),
+          result.updatedPoints.length > 0
+            ? db.points.bulkPut(result.updatedPoints.map(p => ({ ...p, projectId: currentProjectId })))
+            : Promise.resolve(),
+          result.updatedLines.length > 0
+            ? db.lines.bulkPut(result.updatedLines.map(l => ({ ...l, projectId: currentProjectId })))
+            : Promise.resolve(),
+          result.updatedPolylines.length > 0
+            ? db.polylines.bulkPut(result.updatedPolylines.map(p => ({ ...p, projectId: currentProjectId })))
+            : Promise.resolve()
+        ]);
+      } catch (err) {
+        console.error('EJJ DB save failed:', err);
+      }
+    }
+
+    pushHistory(precision === 1 ? 'EJJ 연장 소수점 1자리 일괄 변경' : 'EJJ 연장 정수 일괄 변경');
+    const precisionLabel = precision === 1 ? '소수점 1자리' : '정수';
+    const leaderSuffix = result.adjustedLeaderCount > 0 ? ` · 인출선 ${result.adjustedLeaderCount}개 보정` : '';
+    const msg = `[EJJ] ${result.layerName || '선택 레이어'} 문자 ${result.changedTextCount}개 연장값 ${precisionLabel}로 변경 완료${leaderSuffix}`;
+    appendCadCmdLog(msg, 'ok');
+    showCadToast(msg);
+  }, [ejjWorkflow, texts, points, lines, polylines, layers, dxfMeta, currentProjectId, pushHistory, appendCadCmdLog, showCadToast]);
+
+  applyEjjPrecisionRef.current = handleApplyEjjPrecision;
 
   const handleEjModalConfirm = useCallback((settings: EjSettings, layout: EjLayoutResult) => {
     saveEjSettings(settings);
@@ -2112,6 +2353,14 @@ export default function App() {
   }, [hspWorkflow]);
 
   const cadPromptHint = useMemo(() => {
+    if (ejDepthCalcActive) {
+      return `EJ 심도계산: 심도 텍스트 선택(${ejDepthCalcPreview.count}개${ejDepthCalcPreview.averageStr ? ` · 평균 ${ejDepthCalcPreview.averageStr}` : ''}) 후 Enter`;
+    }
+    if (ejjWorkflow) {
+      return ejjWorkflow.step === 'selectText'
+        ? 'EJJ: 연장값(/L)이 포함된 문자열(TEXT) 클릭'
+        : `EJJ [${ejjWorkflow.layerName || '레이어'}]: 소수점 1자리(Enter) 또는 정수 선택`;
+    }
     if (ejWorkflow) {
       switch (ejWorkflow.step) {
         case 'selectPipe': return 'EJ 1/6: 제원을 입력할 관로(선/폴리라인) 선택';
@@ -2169,8 +2418,8 @@ export default function App() {
     if (tool === 'text') {
       return '문자 위치 클릭 또는 X,Y 좌표 입력';
     }
-    return '명령어 입력 (L, PL, REC, C, M, RO, O, TR, EX, T, ZE, EN, EF, AN, ODB, LLP, EJ, HSP)';
-  }, [ejWorkflow, hspWorkflow, pendingLispCmd, selectedEntityIds.length, tool, activePoints.length, offsetTarget, extendMode]);
+    return '명령어 입력 (L, PL, REC, C, M, RO, O, TR, EX, T, ZE, EN, EF, AN, ODB, LLP, EJ, EJJ, HSP)';
+  }, [ejDepthCalcActive, ejDepthCalcPreview, ejjWorkflow, ejWorkflow, hspWorkflow, pendingLispCmd, selectedEntityIds.length, tool, activePoints.length, offsetTarget, extendMode]);
 
   const handleCancelFromCommand = useCallback(() => {
     setActivePoints([]);
@@ -2180,6 +2429,12 @@ export default function App() {
     setPendingTextPlacement(null);
     setPendingTextValue('');
     setSelectedEntityIds([]);
+    if (ejDepthCalcActive) {
+      handleCancelEjDepthCalc();
+    }
+    if (ejjWorkflow) {
+      setEjjWorkflow(null);
+    }
     if (ejWorkflow) {
       setEjWorkflow(null);
     }
@@ -2198,7 +2453,7 @@ export default function App() {
     }
     setLlpResult(null);
     appendCadCmdLog('취소됨', 'info');
-  }, [appendCadCmdLog, pendingLispCmd, ejWorkflow, ejModalOpen, hspWorkflow, hspModalOpen]);
+  }, [appendCadCmdLog, pendingLispCmd, ejDepthCalcActive, handleCancelEjDepthCalc, ejjWorkflow, ejWorkflow, ejModalOpen, hspWorkflow, hspModalOpen]);
 
   const handleRunCadCommand = useCallback(async (rawInput: string) => {
     const trimmed = rawInput.trim();
@@ -2206,6 +2461,14 @@ export default function App() {
 
     // Empty Enter / Space: finish pending EJ/HSP/LISP, active tool action, or repeat last command
     if (!trimmed) {
+      if (ejDepthCalcActive) {
+        handleFinishEjDepthCalc();
+        return;
+      }
+      if (ejjWorkflow?.step === 'choosePrecision') {
+        await handleApplyEjjPrecision(1);
+        return;
+      }
       if (ejWorkflow) {
         if (ejWorkflow.step === 'sectionBase') {
           await commitEjEntities(ejWorkflow, null);
@@ -2308,6 +2571,11 @@ export default function App() {
       case 'ej': {
         handleOpenEj();
         appendCadCmdLog('EJ (전기관로 제원·단면 작도) 실행', 'ok');
+        break;
+      }
+      case 'ejj': {
+        handleOpenEjj();
+        appendCadCmdLog('EJJ (EJ 연장 표기 일괄 변경) 실행', 'ok');
         break;
       }
       case 'hsp': {
@@ -2550,6 +2818,11 @@ export default function App() {
     handleUndo,
     handleRedo,
     handleCancelFromCommand,
+    ejDepthCalcActive,
+    handleFinishEjDepthCalc,
+    ejjWorkflow,
+    handleOpenEjj,
+    handleApplyEjjPrecision,
     ejWorkflow,
     commitEjEntities,
     handleOpenEj,
@@ -2651,12 +2924,104 @@ export default function App() {
           onEjCanvasClick={handleEjCanvasClick}
           hspWorkflow={hspWorkflow}
           onHspCanvasClick={handleHspCanvasClick}
+          pickTextOnly={ejDepthCalcActive || ejjWorkflow?.step === 'selectText'}
         />
 
         {/* CAD Toast Feedback */}
         {cadToast && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-lg bg-slate-900/95 text-white border border-sky-400/70 shadow-xl text-[11px] font-semibold animate-in fade-in slide-in-from-top-2 duration-150 pointer-events-none max-w-[92vw] text-center">
             {cadToast}
+          </div>
+        )}
+
+        {/* Interactive EJ Depth Average Calculation Banner */}
+        {ejDepthCalcActive && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-slate-900/95 text-white border border-sky-400/90 px-3 py-1.5 rounded-xl shadow-2xl max-w-[96vw]">
+            <span className="inline-flex items-center gap-1 font-mono font-bold text-[11px] px-1.5 py-0.5 rounded bg-sky-500 text-slate-950 shrink-0">
+              <Calculator className="w-3 h-3" />
+              심도계산
+            </span>
+            <span className="text-[11px] text-slate-200">
+              도면의 심도 텍스트(TEXT)를 클릭 또는 영역 선택하세요
+            </span>
+            <span className="text-[11px] font-mono font-bold text-amber-300 whitespace-nowrap">
+              {ejDepthCalcPreview.count > 0
+                ? `${ejDepthCalcPreview.count}개 (${ejDepthCalcPreview.values.map(v => v.toFixed(1)).join(', ')}) → 평균 ${ejDepthCalcPreview.averageStr}m`
+                : '선택 0개'}
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleFinishEjDepthCalc}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold whitespace-nowrap transition"
+              >
+                <Check className="w-3 h-3" />
+                평균 적용 (Enter)
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelEjDepthCalc}
+                className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-100 text-[11px] font-medium whitespace-nowrap transition"
+              >
+                돌아가기
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Interactive EJJ Batch Length Precision Banner */}
+        {ejjWorkflow && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-slate-900/95 text-white border border-sky-400/90 px-3 py-1.5 rounded-xl shadow-2xl max-w-[96vw]">
+            <span className="inline-flex items-center gap-1 font-mono font-bold text-[11px] px-1.5 py-0.5 rounded bg-sky-500 text-slate-950 shrink-0">
+              <Zap className="w-3 h-3" />
+              EJJ
+            </span>
+            {ejjWorkflow.step === 'selectText' ? (
+              <span className="text-[11px] text-slate-200">
+                연장값(/L)이 포함된 제원 문자열(TEXT)을 클릭하세요
+              </span>
+            ) : (
+              <>
+                <span className="text-[11px] font-semibold text-cyan-200 whitespace-nowrap">
+                  레이어 {ejjWorkflow.layerName || '선택'} · 연장 표기 일괄 변경
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleApplyEjjPrecision(1)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold whitespace-nowrap transition"
+                >
+                  소수점 1자리 (L50.0 · Enter)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleApplyEjjPrecision(0)}
+                  className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold whitespace-nowrap transition"
+                >
+                  정수 (L50)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEjjWorkflow({ step: 'selectText', textId: null, layerId: null, layerName: '', sampleText: '' });
+                    setSelectedEntityIds([]);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-100 text-[11px] font-medium whitespace-nowrap transition"
+                >
+                  다시 선택
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setEjjWorkflow(null);
+                setSelectedEntityIds([]);
+                appendCadCmdLog('EJJ 취소', 'info');
+              }}
+              className="px-2 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-medium whitespace-nowrap transition"
+            >
+              취소
+            </button>
           </div>
         )}
 
@@ -3662,7 +4027,7 @@ export default function App() {
         )}
 
         {/* Floating Multi-Select Action Bar (레이어 일괄 변경 & 일괄 삭제) */}
-        {selectedEntityIds.length > 0 && tool !== 'join' && tool !== 'move' && tool !== 'rotate' && (
+        {selectedEntityIds.length > 0 && tool !== 'join' && tool !== 'move' && tool !== 'rotate' && !ejDepthCalcActive && !ejjWorkflow && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-amber-400 dark:border-amber-500/80 px-2.5 py-1.5 rounded-xl shadow-xl animate-in fade-in slide-in-from-top-3 duration-150 max-w-[96vw]">
             <div className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400 font-bold shrink-0 px-0.5 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />
@@ -3876,6 +4241,7 @@ export default function App() {
           fontPanelOpen={fontPanelOpen}
           setFontPanelOpen={setFontPanelOpen}
           onOpenEj={handleOpenEj}
+          onOpenEjj={handleOpenEjj}
           onOpenHsp={handleOpenHsp}
         />
 
@@ -3950,6 +4316,7 @@ export default function App() {
         <EjModal
           initialSettings={ejSettings}
           hasPreselectedLinear={hasPreselectedEjLinear}
+          onRequestDepthCalc={handleRequestEjDepthCalc}
           onConfirm={handleEjModalConfirm}
           onClose={() => setEjModalOpen(false)}
         />
