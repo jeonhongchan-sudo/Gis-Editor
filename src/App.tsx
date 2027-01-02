@@ -80,6 +80,7 @@ import { ImportModal } from './components/ImportModal';
 import { ExportModal } from './components/ExportModal';
 import { ManualPointModal } from './components/ManualPointModal';
 import { HelpModal } from './components/HelpModal';
+import { SurveyCodeGuideModal } from './components/SurveyCodeGuideModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { db } from './db/localDb.ts';
@@ -375,6 +376,7 @@ export default function App() {
   const [showImportModal, setShowImportModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
+  const [showCodeGuideModal, setShowCodeGuideModal] = useState(false);
   const [showManualPointModal, setShowManualPointModal] = useState(false);
   const [ejModalOpen, setEjModalOpen] = useState(false);
   const [ejSettings, setEjSettings] = useState<EjSettings>(() => loadEjSettings());
@@ -2868,6 +2870,7 @@ export default function App() {
         onOpenExport={() => setShowExportModal(true)}
         onOpenTable={() => setShowTableModal(true)}
         onOpenAttributeEditor={() => { setAttributeTargetIds(undefined); setShowAttributeModal(true); }}
+        onOpenCodeGuide={() => setShowCodeGuideModal(true)}
         onOpenHelp={() => setShowHelpModal(true)}
         onRefreshApp={handleRefreshApp}
       />
@@ -4343,6 +4346,8 @@ export default function App() {
       )}
 
       {showHelpModal && <HelpModal onClose={() => setShowHelpModal(false)} onCreateSampleData={handleCreateSampleData} />}
+
+      {showCodeGuideModal && <SurveyCodeGuideModal onClose={() => setShowCodeGuideModal(false)} />}
       
       {showManualPointModal && (
         <ManualPointModal

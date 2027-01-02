@@ -15,7 +15,8 @@ import {
   Moon,
   Database,
   ArrowDown,
-  RefreshCw
+  RefreshCw,
+  BookOpen
 } from 'lucide-react';
 import { Point2D, SnapPoint, ViewMode } from '../types/cad';
 
@@ -33,6 +34,7 @@ interface CoordinateBarProps {
   onOpenExport: () => void;
   onOpenTable: () => void;
   onOpenAttributeEditor: () => void;
+  onOpenCodeGuide: () => void;
   onOpenHelp: () => void;
   onRefreshApp?: () => Promise<void>;
   theme: 'light' | 'dark';
@@ -50,6 +52,7 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
   onOpenExport,
   onOpenTable,
   onOpenAttributeEditor,
+  onOpenCodeGuide,
   onOpenHelp,
   onRefreshApp,
   theme,
@@ -242,7 +245,7 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
 
           <button
             onClick={() => setSettingsOpen(prev => !prev)}
-            title="메뉴 (불러오기 · 내보내기 · 측점표 · 속성 · 테마 · 도움말)"
+            title="메뉴 (불러오기 · 내보내기 · 측점표 · 속성 · 코드가이드 · 테마 · 도움말)"
             aria-label="메뉴"
             className={`p-2 rounded-xl border transition ${
               settingsOpen
@@ -323,6 +326,18 @@ export const CoordinateBar: React.FC<CoordinateBarProps> = ({
                     <span>속성(OD)</span>
                   </button>
                 </div>
+
+                {/* UIS Survey & Inspection Code Guide */}
+                <button
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    onOpenCodeGuide();
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-sky-50/90 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-xs font-semibold border border-sky-200 dark:border-sky-800/80 transition"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>UIS 측량·조사 코드 가이드</span>
+                </button>
 
                 {/* Theme & Help */}
                 <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5">
